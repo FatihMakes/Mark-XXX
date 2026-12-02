@@ -163,6 +163,7 @@ class FunctionCall:
     id: str = ""
     name: str = ""
     args: dict = field(default_factory=dict)
+    thought_signature: str = ""
 
 
 @dataclass

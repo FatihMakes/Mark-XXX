@@ -68,6 +68,8 @@ class _MockServer(BaseHTTPRequestHandler):
 
     vision = True
     turn = [0]
+    thought_signature = None
+    requests = []
 
     def log_message(self, *a):
         pass
@@ -85,6 +87,8 @@ class _MockServer(BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if type(self).thought_signature is not None:
+            type(self).requests.append(body)
         content = body["messages"][-1].get("content")
         has_image = isinstance(content, list) and any(
             p.get("type") == "image_url" for p in content)
@@ -98,7 +102,16 @@ class _MockServer(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/event-stream")
         self.end_headers()
         type(self).turn[0] += 1
-        if type(self).turn[0] == 1:
+        if type(self).turn[0] == 1 and type(self).thought_signature is not None:
+            frames = [{"choices": [{"delta": {"tool_calls": [{
+                "index": 0,
+                "id": "signed-call",
+                "extra_content": {"google": {
+                    "thought_signature": type(self).thought_signature}},
+                "function": {"name": "open_app",
+                             "arguments": '{"app_name":"chrome"}'},
+            }]}}]}]
+        elif type(self).turn[0] == 1:
             frames = [
                 {"choices": [{"delta": {"content": "One moment."}}]},
                 {"choices": [{"delta": {"tool_calls": [
@@ -341,6 +354,61 @@ async def test_full_stack_over_http():
         check("both turns' text arrived", "".join(said) == "One moment.Done.",
               repr("".join(said)))
     finally:
+        srv.shutdown()
+
+
+async def test_gemini_thought_signature_roundtrip():
+    """A streamed Gemini signature must return unchanged with the tool history."""
+    from providers.engine_pipeline import PipelineEngine
+    from providers.llm_openai import OpenAICompatLLM
+
+    section("[4] Gemini thought signatures survive a tool round trip")
+    signature = "opaque-mocked-signature"
+    _MockServer.turn[0] = 0
+    _MockServer.thought_signature = signature
+    _MockServer.requests = []
+    srv = start_server()
+    try:
+        llm = OpenAICompatLLM({"base_url": f"http://127.0.0.1:{srv.server_port}",
+                               "model": "gemini-3.5-flash"})
+        eng = PipelineEngine(llm, config=Cfg(), log=lambda m: None)
+        received = []
+
+        async def answer_tool():
+            async for response in eng.receive():
+                if response.tool_call:
+                    calls = response.tool_call.function_calls
+                    received.extend(calls)
+                    await eng.send_tool_response(function_responses=[
+                        FR(c.id, c.name, "Opened Chrome.") for c in calls])
+                if response.server_content and response.server_content.turn_complete:
+                    return
+
+        task = asyncio.create_task(answer_tool())
+        await eng.send_client_content(
+            turns={"role": "user", "parts": [{"text": "open chrome"}]})
+        await asyncio.wait_for(task, 15)
+
+        check("the streamed function call retains its signature",
+              len(received) == 1 and received[0].thought_signature == signature,
+              repr([getattr(c, "thought_signature", None) for c in received]))
+        requests = _MockServer.requests
+        history = requests[1]["messages"] if len(requests) > 1 else []
+        assistant = next((m for m in history if m.get("role") == "assistant"
+                          and m.get("tool_calls")), {})
+        returned = (assistant.get("tool_calls") or [{}])[0]
+        check("the next request returns the exact signature on its call",
+              returned.get("extra_content") == {
+                  "google": {"thought_signature": signature}},
+              repr(returned))
+        check("the next request includes the matching tool result",
+              any(m.get("role") == "tool"
+                  and m.get("tool_call_id") == "signed-call"
+                  and m.get("content") == "Opened Chrome." for m in history),
+              repr(history))
+    finally:
+        _MockServer.thought_signature = None
+        _MockServer.requests = []
         srv.shutdown()
 
 
@@ -1080,6 +1148,7 @@ async def main() -> int:
     await test_real_caller_shapes()
     await test_taskgroup_and_tool_loop()
     await test_full_stack_over_http()
+    await test_gemini_thought_signature_roundtrip()
     test_vision_is_asked_not_guessed()
     test_schema()
     test_audio()

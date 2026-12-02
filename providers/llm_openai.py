@@ -310,9 +310,15 @@ class _ToolCallBuffer:
     def feed(self, deltas: list) -> None:
         for d in deltas or []:
             idx = d.get("index", 0)
-            slot = self._slots.setdefault(idx, {"id": "", "name": "", "args": ""})
+            slot = self._slots.setdefault(
+                idx, {"id": "", "name": "", "args": "", "thought_signature": ""})
             if d.get("id"):
                 slot["id"] = d["id"]
+            extra = d.get("extra_content") or {}
+            google = extra.get("google") if isinstance(extra, dict) else None
+            signature = google.get("thought_signature") if isinstance(google, dict) else None
+            if isinstance(signature, str) and signature:
+                slot["thought_signature"] = signature
             fn = d.get("function") or {}
             if fn.get("name"):
                 slot["name"] += fn["name"]
@@ -342,7 +348,8 @@ class _ToolCallBuffer:
             if not isinstance(args, dict):
                 args = {"value": args}
             calls.append(FunctionCall(id=slot["id"] or f"call_{idx}",
-                                      name=slot["name"], args=args))
+                                      name=slot["name"], args=args,
+                                      thought_signature=slot["thought_signature"]))
         self._slots.clear()
         return calls
 
