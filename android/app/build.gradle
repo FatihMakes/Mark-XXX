@@ -1,0 +1,16 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'com.qwixicyber.jarvismobile'
+    compileSdk 35
+
+    defaultConfig {
+        applicationId 'com.qwixicyber.jarvismobile'
+        minSdk 23
+        targetSdk 35
+        versionCode 1
+        versionName '1.0.0'
+    }
+}
