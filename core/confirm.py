@@ -53,6 +53,12 @@ class _Pending:
     detail:  str
     run:     Callable[[], str]
     at:      float
+    # Plugins written for Torvis (the same file runs in both) pass these:
+    # what to do with the result once it ran, and what to do when it is
+    # cancelled, expires or cannot be asked - a caller waiting on the answer
+    # (plugins/screen_agent) is released at once.
+    report:    Optional[Callable[[str], None]] = None
+    on_cancel: Optional[Callable[[], None]] = None
 
 
 _pending: Optional[_Pending] = None
@@ -79,8 +85,26 @@ def _log(msg: str) -> None:
             pass
 
 
-def request(key: str, title: str, detail: str, run: Callable[[], str]) -> str:
+def _call(fn, *args) -> None:
+    if fn is None:
+        return
+    try:
+        fn(*args)
+    except Exception as e:
+        print(f"[Confirm] callback failed: {type(e).__name__}: {e}")
+
+
+def request(key: str, title: str, detail: str, run: Callable[[], str],
+            report: Optional[Callable[[str], None]] = None,
+            on_cancel: Optional[Callable[[], None]] = None,
+            always: Optional[Callable[[], None]] = None,
+            on_behalf: bool = False) -> str:
     """Park an irreversible action behind the on-screen gate.
+
+    `report(result)` receives what `run` returned once it ran; `on_cancel()`
+    is called when it is cancelled, expires or cannot be asked. `always` and
+    `on_behalf` are accepted for plugins written for Torvis: here every such
+    step is simply asked, as a plain confirmation.
 
     Returns the sentence the tool should hand back to the model — phrased as an
     instruction so the assistant asks the user out loud in their own language,
@@ -90,18 +114,21 @@ def request(key: str, title: str, detail: str, run: Callable[[], str]) -> str:
     if _show_cb is None:
         # No interface bound (headless, or a very early call). Refuse rather
         # than silently performing something irreversible.
+        _call(on_cancel)
         return (f"I cannot confirm '{title}' right now because the interface is "
                 f"not available, so I have not done it.")
 
     with _lock:
         _pending = _Pending(key=key, title=title, detail=detail,
-                            run=run, at=time.monotonic())
+                            run=run, at=time.monotonic(),
+                            report=report, on_cancel=on_cancel)
 
     try:
         _show_cb(title, detail)
     except Exception as e:
         with _lock:
             _pending = None
+        _call(on_cancel)
         return f"Could not ask for confirmation: {e}. Nothing was done."
 
     _log(f"SYS: Awaiting confirmation — {title}")
@@ -134,10 +161,12 @@ def resolve(accepted: bool) -> None:
 
     if time.monotonic() - p.at > TIMEOUT_SECONDS:
         _log(f"SYS: Confirmation expired — {p.title}")
+        _call(p.on_cancel)
         return
 
     if not accepted:
         _log(f"SYS: Cancelled — {p.title}")
+        _call(p.on_cancel)
         return
 
     def _worker():
@@ -145,7 +174,9 @@ def resolve(accepted: bool) -> None:
             result = p.run() or "Done."
             _log(f"SYS: Confirmed — {p.title}. {result}")
         except Exception as e:
+            result = f"It failed: {e}"
             _log(f"ERR: {p.title} failed — {e}")
+        _call(p.report, str(result))
 
     threading.Thread(target=_worker, daemon=True,
                      name=f"confirm-{p.key}").start()
@@ -159,3 +190,28 @@ def pending_title() -> str:
         if time.monotonic() - _pending.at > TIMEOUT_SECONDS:
             return ""
         return _pending.title
+
+
+def withdraw(key: str) -> bool:
+    """Take a waiting question of this `key` off the screen without running
+    it (its asker stopped). True when there was one."""
+    global _pending
+    with _lock:
+        if _pending is None or _pending.key != key:
+            return False
+        _pending = None
+    if _hide_cb:
+        try:
+            _hide_cb()
+        except Exception:
+            pass
+    return True
+
+
+def pending_since() -> Optional[float]:
+    """When (time.monotonic) the waiting question was put on screen, or None.
+    An answer that is not a press - a gesture - must have begun after it."""
+    with _lock:
+        if _pending is None or time.monotonic() - _pending.at > TIMEOUT_SECONDS:
+            return None
+        return _pending.at

@@ -73,7 +73,7 @@ def _get_desktop() -> Path:
 #     rather than a prompt asking a model to invent something.
 
 
-_ACTIONS = ("wallpaper", "wallpaper_url", "current_wallpaper",
+_ACTIONS = ("wallpaper", "wallpaper_url", "wallpaper_search", "current_wallpaper",
             "organize", "clean", "list", "stats")
 
 
@@ -466,6 +466,37 @@ def _sniff_extension(head: bytes, content_type: str) -> str:
             "webp": ".webp"}.get(subtype, "")
 
 
+def set_wallpaper_from_search(query: str) -> str:
+    """"A picture of mountains": an image search, and the first result that
+    really downloads as an image becomes the wallpaper - through
+    set_wallpaper_from_url, so the same checks apply (http(s) only, 40 MB at
+    most, the file's own bytes must say it is a picture). Before this the
+    assistant had no way to find a picture from words and opened a browser,
+    which cannot set a wallpaper (bench 2026-11-03)."""
+    query = " ".join(str(query or "").split())[:200]
+    if not query:
+        return outcome.ask("desktop_control", "what the picture should show")
+    try:
+        from actions.web_search import image_results
+        rows = image_results(f"{query} wallpaper", max_results=8) or []
+    except Exception as e:                                  # noqa: BLE001
+        return outcome.failed("desktop_control", f"the image search failed: {e}", query=query)
+    tried = 0
+    for row in rows:
+        url = str((row or {}).get("image") or "").strip()
+        if not url.lower().startswith(("http://", "https://")):
+            continue
+        tried += 1
+        result = set_wallpaper_from_url(url)
+        if not outcome.is_problem(result):
+            return result
+        if tried >= 4:
+            break
+    return outcome.failed("desktop_control",
+                          f"no picture of '{query}' could be downloaded - offer to "
+                          f"use a file of theirs instead", query=query, tried=tried)
+
+
 def set_wallpaper_from_url(url: str) -> str:
     """Download the picture, KEEP it, then set it.
 
@@ -700,6 +731,9 @@ def desktop_control(
                 return set_wallpaper(asked)
             return set_wallpaper_from_url(asked)
 
+        elif action == "wallpaper_search":
+            return set_wallpaper_from_search(_first("query", "description", "topic", "search"))
+
         elif action == "current_wallpaper":
             return get_current_wallpaper()
 
@@ -728,8 +762,10 @@ TOOL = {
     "description": (
         "Controls the DESKTOP itself: the wallpaper, and tidying the files on "
         "it. Actions: wallpaper (needs 'path') | wallpaper_url (needs 'url') | "
-        "current_wallpaper | organize (needs 'mode': by_type or by_date) | "
-        "clean | list | stats. "
+        "wallpaper_search (needs 'query': what the picture should show, when the "
+        "user describes one in words - 'a picture of mountains' - it finds one "
+        "and sets it) | current_wallpaper | organize (needs 'mode': by_type or "
+        "by_date) | clean | list | stats. "
         "For 'wallpaper', 'path' must be the real path of an existing image: "
         "copy it exactly from the tool that produced it (generate_image says "
         "where it saved), and if you do not have it, find the file with "
@@ -747,7 +783,7 @@ TOOL = {
     # budget - Gemini still gets the full text. See providers/schema.py.
     "brief": (
         "Desktop wallpaper and desktop-file tidying. Actions: wallpaper "
-        "(path) | wallpaper_url (url) | current_wallpaper | organize (mode) | "
+        "(path) | wallpaper_url (url) | wallpaper_search (query) | current_wallpaper | organize (mode) | "
         "clean | list | stats. Nothing else - typing and clicking are "
         "computer_control."
     ),
@@ -756,9 +792,13 @@ TOOL = {
         "properties": {
             "action": {
                 "type": "STRING",
-                "description": "wallpaper | wallpaper_url | current_wallpaper | organize | clean | list | stats",
-                "enum": ["wallpaper", "wallpaper_url", "current_wallpaper",
+                "description": "wallpaper | wallpaper_url | wallpaper_search | current_wallpaper | organize | clean | list | stats",
+                "enum": ["wallpaper", "wallpaper_url", "wallpaper_search", "current_wallpaper",
                          "organize", "clean", "list", "stats"]
+            },
+            "query": {
+                "type": "STRING",
+                "description": "For action='wallpaper_search': what the picture should show, in the user's words"
             },
             "path": {
                 "type": "STRING",

@@ -43,6 +43,7 @@ from __future__ import annotations
 import os
 import platform
 import shutil
+import sys
 from dataclasses import dataclass, field
 
 
@@ -173,3 +174,39 @@ def describe_for_model(support: Support) -> list[str]:
 def describe_for_user(support: Support) -> list[str]:
     """One line per note, for the activity log at startup."""
     return [f"SYS: {note}" for note in support.notes]
+
+
+def _is_socket(path: str) -> bool:
+    try:
+        import stat
+        return stat.S_ISSOCK(os.stat(path).st_mode)
+    except OSError:
+        return False
+
+
+def choose_qt_audio_backend() -> str:
+    """On Linux, point Qt Multimedia at the sound server this session really
+    runs, before Qt picks one. Returns the backend set, "" when Qt's own
+    choice is kept.
+
+    Qt takes PipeWire whenever the PipeWire LIBRARY is installed — and many
+    systems carry the library without running a PipeWire server (PulseAudio
+    only, WSL, minimal desktops). There, Qt's PipeWire backend crashes the
+    whole process (a segfault, nothing to catch) as soon as it lists the audio
+    devices. So: a PipeWire server's socket is there → Qt's own choice; else a
+    PulseAudio server → "pulseaudio"; else → "alsa". A QT_AUDIO_BACKEND the
+    user set is never overridden.
+    """
+    if not sys.platform.startswith("linux") or os.environ.get("QT_AUDIO_BACKEND"):
+        return ""
+    run = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    remote = os.environ.get("PIPEWIRE_REMOTE") or "pipewire-0"
+    if _is_socket(remote if os.path.isabs(remote) else os.path.join(run, remote)):
+        return ""
+    pulse = (os.environ.get("PULSE_SERVER") or "").strip()
+    if pulse or _is_socket(os.path.join(run, "pulse", "native")):
+        backend = "pulseaudio"
+    else:
+        backend = "alsa"
+    os.environ["QT_AUDIO_BACKEND"] = backend
+    return backend

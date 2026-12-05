@@ -16,6 +16,14 @@ WHAT IT ACCEPTS
     to something playable first, which is what yt-dlp does; without it, this
     says so and offers to open the video in the browser instead of failing.
 
+    THE PRODUCT OPENS YOUTUBE IN THE BROWSER
+    YouTube's terms allow watching through its own player, not pulling the
+    stream out of the page — which is what yt-dlp does. A personal open-source
+    copy may make that choice for itself; a paid product may not make it for
+    every subscriber. So in the product (core/edition) a YouTube link opens in
+    the browser, and a description opens YouTube's own search for it. Files
+    and direct media URLs still play on the display.
+
 SOUND IS OFF UNTIL ASKED FOR
     A soundtrack talking over the assistant is the one way this feature could
     make JARVIS worse rather than better, and the microphone is open while it
@@ -51,6 +59,75 @@ def _begin_open() -> int:
 def _still_wanted(token: int) -> bool:
     with _open_lock:
         return token == _open_seq
+
+
+def _streams_youtube() -> bool:
+    """Whether YouTube is played on the display (yt-dlp) or opened in the
+    browser — the product never extracts streams (see the docstring)."""
+    try:
+        from core import edition
+        return not edition.is_product()
+    except Exception:
+        return True
+
+
+def _default_where() -> str:
+    """Where a YouTube video plays when the user did not say: the setting
+    `video_where` ("display" — the assistant's own display, as before — or
+    "browser"). Members asked for YouTube in their own browser every time
+    ("not on the built-in display but in YouTube on Chrome"): one setting."""
+    try:
+        from memory.config_manager import load_api_keys
+        v = str(load_api_keys().get("video_where") or "").strip().lower()
+    except Exception:
+        v = ""
+    return v if v in ("display", "browser") else "display"
+
+
+# A video's own page on YouTube, in any of the forms a search result links it:
+# watch?v=, youtu.be/, shorts/, live/, on www., m. or music. hosts.
+_YT_VIDEO = re.compile(
+    r"^https?://(?:(?:www|m|music)\.)?(?:youtube\.com/(?:watch\?(?:[^#]*&)?v=|shorts/|live/)"
+    r"|youtu\.be/)([A-Za-z0-9_-]{11})(?![A-Za-z0-9_-])", re.I)
+_FIND_SECONDS = 6.0
+
+
+def _find_youtube_video(description: str) -> str:
+    """The page of the video a description names, or "" when none is found.
+
+    "Play the new Dune trailer" used to open YouTube's results page and leave
+    the choosing to the user, who had asked for a video, not a list. A web
+    search (the subscription's own, through the relay) finds the page; only
+    the video's id is taken from it and the address is rebuilt, so nothing but
+    a YouTube watch page is ever opened from a search result."""
+    try:
+        from actions.web_search import _run_bounded, search_results
+    except Exception:
+        return ""
+    rows = _run_bounded(lambda: search_results(f"{description} site:youtube.com", max_results=6),
+                        timeout=_FIND_SECONDS, label="video search") or []
+    for row in rows:
+        m = _YT_VIDEO.match(str((row or {}).get("url") or ""))
+        if m:
+            return f"https://www.youtube.com/watch?v={m.group(1)}"
+    return ""
+
+
+def _open_youtube_in_browser(source: str) -> str:
+    import webbrowser
+    from urllib.parse import quote_plus
+    url = source if _is_url(source) else _find_youtube_video(source)
+    kind = "video" if url else "search"
+    url = url or "https://www.youtube.com/results?search_query=" + quote_plus(source)
+    try:
+        webbrowser.open(url, new=2)
+    except Exception as e:                                   # noqa: BLE001
+        return outcome.failed("video_player", f"the browser could not be opened: {e}")
+    if kind == "video":
+        return ("status=opened where=browser kind=video - say in one short sentence that "
+                "it is playing in the browser (YouTube plays in its own player there)")
+    return ("status=opened where=browser kind=search - no single video was found, so "
+            "YouTube's search for it is open in the browser: say so in one short sentence")
 
 
 def _is_url(text: str) -> bool:
@@ -362,6 +439,17 @@ def video_player(parameters: dict = None, response=None, player=None,
         player.show_video(source, source.rsplit("/", 1)[-1][:44], muted=True)
         return "status=playing where=display sound=muted"
 
+    # In the browser: when the user said so (YouTube in Chrome, "in my
+    # browser"), when the setting says so, or when this program never plays
+    # streams itself. The video's own page is found and opened, playing -
+    # never a page of search results when one video can be named.
+    chosen = str(params.get("where") or "").strip().lower()
+    if chosen not in ("display", "browser"):
+        chosen = _default_where()
+    if chosen == "browser" or not _streams_youtube():
+        _begin_open()
+        return _open_youtube_in_browser(source)
+
     # ANSWER FIRST, OPEN SECOND.
     #
     # Working out what to play takes seconds that nothing can remove: measured
@@ -429,14 +517,16 @@ TOOL = {
     "description": (
         "Puts a VIDEO or a PICTURE on the assistant's own display, where the "
         "avatar normally is - and closes it, mutes it or unmutes it. Use it "
-        "whenever the user wants to watch or look at something on screen, "
-        "whatever words or language they use for it. "
+        "whenever the user wants to watch a video or look at a picture or "
+        "photo, whatever words or language they use for it. Not for facts "
+        "shown as a panel - the weather, the computer's load: another tool "
+        "draws those. "
         "'source' accepts the full path of a file on this computer, a direct "
         "video URL, a YouTube link, or a description to search YouTube for. "
         "For a file, copy its path exactly from the tool that produced it; if "
         "you do not have the path, find the file with file_controller "
-        "action='find' first - never invent one. Pictures (including one "
-        "generate_image just made) are shown; videos play. "
+        "action='find' first - never invent one. Pictures are shown; videos "
+        "play. "
         "Set 'source_type' from what the user MEANT: 'file' when it is "
         "something on their own computer, 'web' when they mean YouTube or "
         "something online, 'auto' when they did not say. "
@@ -447,9 +537,16 @@ TOOL = {
         "with position ('go to 1:20' -> position='1:20'), 'pause', 'resume'. "
         "When it answers 'status=opening', say in one short sentence that you "
         "are putting it on the display, and do not wait or call it again. "
+        "THIS IS THE TOOL FOR PLAYING ANY VIDEO OR SONG, ON YOUTUBE TOO: never "
+        "browser_control or a web search for that - they leave a page of "
+        "results; this finds the video itself and plays it. Set 'where' to "
+        "'browser' when the user wants it in YouTube / their browser / Chrome, "
+        "'display' when they want it on the assistant's own display, and leave "
+        "it out when they did not say (their setting decides). "
+        "When it answers 'status=opened where=browser', the video was opened "
+        "in the web browser, playing: say so in one short sentence. "
         "If it fails, report why; never open a browser instead unless the user "
-        "asks for that. Do NOT use 'youtube_video' for this: that plugin works "
-        "in the web browser and never shows anything on this display."
+        "asks for that."
     ),
     # Used in place of `description` only when a small model is on a tool
     # budget - Gemini still gets the full text. See providers/schema.py.
@@ -494,6 +591,15 @@ TOOL = {
                     "'web' for YouTube or online, 'auto' if they did not say."
                 ),
                 "enum": ["auto", "file", "web"],
+            },
+            "where": {
+                "type": "STRING",
+                "description": (
+                    "Where a video from the web plays: 'browser' (YouTube in the "
+                    "user's own browser) or 'display' (the assistant's own "
+                    "display). Leave it out when the user did not say."
+                ),
+                "enum": ["browser", "display"],
             },
         },
         "required": ["action"],

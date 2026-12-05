@@ -69,6 +69,9 @@ class PluginRecord:
     #          is in force. Nothing is deleted: Gemini still gets the full text.
     tier: Optional[str] = None
     brief: Optional[str] = None
+    # The plugin does something JARVIS already does itself (e.g. Torvis's
+    # dev_agent): not loaded, and not a fault either.
+    builtin: bool = False
 
 
 class PluginRegistry:
@@ -164,6 +167,7 @@ class PluginRegistry:
                 "file": rec.file,
                 "valid": rec.valid,
                 "error": rec.error,
+                "builtin": rec.builtin,
                 "enabled": get_plugin_enabled(rec.name) if rec.valid else False,
             })
         return out
@@ -246,6 +250,17 @@ def _is_first_party(top: str, plugins_dir: Path) -> bool:
         return False
 
 
+# Import name -> the name pip installs it by, where the two differ.
+_PIP_NAMES = {
+    "cv2": "opencv-python", "PIL": "pillow", "yt_dlp": "yt-dlp", "bs4": "beautifulsoup4",
+    "yaml": "pyyaml", "docx": "python-docx", "fitz": "pymupdf", "sklearn": "scikit-learn",
+    "serial": "pyserial", "dateutil": "python-dateutil", "googleapiclient": "google-api-python-client",
+    "google_auth_oauthlib": "google-auth-oauthlib", "win32api": "pywin32", "win32gui": "pywin32",
+    "win32con": "pywin32", "win32clipboard": "pywin32", "pythoncom": "pywin32",
+    "paho": "paho-mqtt", "speech_recognition": "SpeechRecognition", "ddgs": "ddgs",
+}
+
+
 def _load_error(path: Path, plugins_dir: Path, exc: Exception) -> str:
     """Turn an import failure into something the person who downloaded the file
     can act on.
@@ -280,8 +295,11 @@ def _load_error(path: Path, plugins_dir: Path, exc: Exception) -> str:
                         f"something to install — your copy doesn't have it, so it "
                         f"comes with a newer version. Update the app; there is "
                         f"nothing to pip install.")
+            # The name a package is imported by is not always the name it is
+            # installed by: "pip install cv2" finds nothing (or a stranger).
+            package = _PIP_NAMES.get(missing[0], missing[0])
             return (f"Needs a package that is not installed: "
-                    f"pip install {missing[0]}")
+                    f"pip install {package}")
     return f"Failed to load: {exc}"
 
 
@@ -319,8 +337,9 @@ def discover_plugins(plugins_dir: Path, core_tool_names: set[str],
             rec = _validate(module, path.name)
 
             if rec.valid and rec.name in core_tool_names:
-                rec = PluginRecord(name=rec.name, file=path.name,
-                                    error=f"Name '{rec.name}' collides with a core tool — rejected.")
+                rec = PluginRecord(name=rec.name, file=path.name, builtin=True,
+                                    error=f"'{rec.name}' is built into JARVIS already — "
+                                          f"the plugin file is not needed.")
             elif rec.valid and rec.name in valid:
                 other = valid[rec.name].file
                 rec = PluginRecord(name=rec.name, file=path.name,
@@ -335,13 +354,15 @@ def discover_plugins(plugins_dir: Path, core_tool_names: set[str],
         if rec.valid:
             valid[rec.name] = rec
             logger(f"Plugin loaded: {rec.name} ({path.name})")
+        elif rec.builtin:
+            logger(f"Plugin skipped: {path.name} — {rec.error}")
         else:
             logger(f"Plugin rejected: {path.name} — {rec.error}")
 
     notify = notify or (lambda _msg: None)
     registry = PluginRegistry(valid, logger, notify)
     registry._all_records = all_records
-    rejected = len(all_records) - len(valid)
+    rejected = sum(1 for r in all_records if not r.valid and not r.builtin)
     logger(f"Plugin discovery complete: {len(valid)} active, "
            f"{rejected} rejected, {len(all_records)} total.")
     # The activity log is the user's conversation, not a boot transcript: a

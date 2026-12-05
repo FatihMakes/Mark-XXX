@@ -875,8 +875,10 @@ def _hwnds_for(pid: int) -> list[int]:
         return []
 
 
-def focus(match: "Match") -> bool:
+def focus(match: "Match", verify: bool = True) -> bool:
     """Bring an already-running application to the front. -> did it work.
+    (`verify` is accepted for plugins written for Torvis; this one always
+    reports whether the window came forward.)
 
     WHY OPENING SOMETHING THAT IS ALREADY OPEN IS NOT A NO-OP
         "Open WhatsApp" when WhatsApp is running behind three other windows is
@@ -994,3 +996,49 @@ def focus(match: "Match") -> bool:
         except Exception:
             continue
     return False
+
+
+def raise_hwnd(hwnd: int) -> bool:
+    """Windows: restore and bring forward ONE window, through the foreground
+    lock (see _raise_window). -> was the request accepted; whether the window
+    really came forward is for the caller to read back."""
+    try:
+        import ctypes
+
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        SW_RESTORE = 9
+        if user32.IsIconic(hwnd):
+            user32.ShowWindow(hwnd, SW_RESTORE)
+        if user32.IsIconic(hwnd):
+            # A store app's frame ignores ShowWindow from another process and
+            # stayed minimised while it became "the foreground window"
+            # (2026-10-13). The window menu's own Restore command is honoured.
+            WM_SYSCOMMAND, SC_RESTORE = 0x0112, 0xF120
+            user32.PostMessageW(hwnd, WM_SYSCOMMAND, SC_RESTORE, 0)
+            for _ in range(10):
+                if not user32.IsIconic(hwnd):
+                    break
+                time.sleep(0.05)
+        if user32.SetForegroundWindow(hwnd):
+            return True
+        fore = user32.GetForegroundWindow()
+        if fore:
+            their = user32.GetWindowThreadProcessId(fore, None)
+            ours = kernel32.GetCurrentThreadId()
+            if their != ours and user32.AttachThreadInput(ours, their, True):
+                try:
+                    user32.BringWindowToTop(hwnd)
+                    if user32.SetForegroundWindow(hwnd):
+                        return True
+                finally:
+                    user32.AttachThreadInput(ours, their, False)
+        # A process that has just received input may set the foreground: an
+        # Alt press and release (no character, nothing typed) first.
+        VK_MENU, KEYUP = 0x12, 0x0002
+        user32.keybd_event(VK_MENU, 0, 0, 0)
+        user32.keybd_event(VK_MENU, 0, KEYUP, 0)
+        return bool(user32.SetForegroundWindow(hwnd))
+    except Exception as exc:
+        print(f"[appidentity] focus failed: {exc}")
+        return False

@@ -123,7 +123,9 @@ TOOL = {
     "description": (
         "Long work that runs in the background on this computer while the conversation carries on: "
         "real research, reading and comparing many sources, writing a report, working through a "
-        "list. For a quick answer the user is waiting for, use web_search instead. "
+        "list. For a quick answer the user is waiting for, use web_search instead. Not "
+        "for something short you can write right now in your reply - a poem, a message, "
+        "an email, a short summary: just write it. "
         "start = hand the task to an agent — agent 'researcher' for research (it plans, reads "
         "sources in full, checks every quote against the page and writes a cited report), "
         "'general' for other work; task = the whole request, self-contained, in the user's words; "

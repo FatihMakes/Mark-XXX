@@ -117,9 +117,54 @@ _HAS_PADDLEOCR = installed("paddleocr")
 _HAS_OCR = _HAS_RAPIDOCR or _HAS_PADDLEOCR
 
 
+_dpi_thread = threading.local()
+
+
+def ensure_per_monitor_dpi() -> None:
+    """Make this thread see every monitor in real pixels (Windows). Cheap,
+    idempotent, never raises; a no-op elsewhere.
+
+    WHY THIS IS NOT LEFT TO WHOEVER CALLS FIRST
+        Windows hands each process the coordinate space it declared, and the
+        first library to declare wins: Qt asks for per-monitor pixels, mss
+        asks for per-monitor pixels, pyautogui asks for "system" scaling. A
+        system-aware process on a 125 % or 150 % display, or on two monitors
+        with different scaling, gets screenshots in one space and a mouse in
+        another — and every click lands off by the scale factor. Which one
+        won depends on import order, i.e. on luck.
+
+        So the screen agent's own thread asks for per-monitor-v2 for itself
+        (Windows 10 1607+), whatever the process declared. Capture, monitor
+        rectangles, the cursor and the accessibility tree then all speak real
+        pixels on every display, at any resolution and scaling.
+    """
+    if _OS != "windows" or getattr(_dpi_thread, "done", False):
+        return
+    _dpi_thread.done = True
+    try:
+        import ctypes
+        user32 = ctypes.WinDLL("user32")
+        fn = getattr(user32, "SetThreadDpiAwarenessContext", None)
+        if fn is not None:
+            fn.restype = ctypes.c_void_p
+            fn.argtypes = (ctypes.c_void_p,)
+            # DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 == (HANDLE)-4
+            if fn(ctypes.c_void_p(-4)):
+                return
+        # Older Windows: ask for the process, which works only if nobody has
+        # declared anything yet.
+        try:
+            ctypes.WinDLL("shcore").SetProcessDpiAwareness(2)
+        except Exception:
+            user32.SetProcessDPIAware()
+    except Exception:
+        pass
+
+
 def _mss():
     """A screen grabber. mss 10 renamed its class to MSS and deprecated the
     lowercase factory; both are accepted so an older install keeps working."""
+    ensure_per_monitor_dpi()
     import mss
     factory = getattr(mss, "MSS", None) or mss.mss
     return factory()
@@ -279,26 +324,19 @@ THIN_MIN_WIDTH = 400
 THIN_MIN_HEIGHT = 300
 
 
-# Chromium builds its page accessibility tree only when it believes a screen
-# reader is listening, and neither a UIA walk nor a WM_GETOBJECT probe
-# convinces it — both were tried here against a running Opera and returned the
-# same four empty panes. So a browser is a surface this module cannot read, and
-# saying which surface it is turns a dead end into a route: the project already
-# drives pages properly through `browser_control`, which speaks to the DOM.
+# THERE IS NO LIST OF PROGRAMS IN THIS FILE, AND THERE WAS ONE
+#     It named sixteen browsers and told the caller that a browser cannot be
+#     read, because an early probe against one returned four empty panes. Two
+#     things were wrong with it. It was a list of program names in a module
+#     whose whole point is that it never needs one — the next browser, the
+#     next Electron app, the next anything would not be on it. And it was not
+#     even true any more: measured on a channel page, a Chromium browser
+#     exposed 113 usable elements including every link with its exact
+#     rectangle, and the agent clicks them.
 #
-# These are EXECUTABLE FILENAMES, not words. They are the same on a Turkish
-# desktop as on a Japanese one, which is why a list of them is allowed here
-# when a list of button labels would not be.
-_BROWSER_EXES = frozenset({
-    "chrome", "chromium", "msedge", "opera", "opera_gx", "operagx",
-    "brave", "vivaldi", "yandex", "firefox", "librewolf", "waterfox",
-    "safari", "arc", "zen", "thorium", "ungoogled-chromium",
-})
-
-
-def _looks_like_browser(process_name: str) -> bool:
-    stem = str(process_name or "").rsplit(".", 1)[0]
-    return fold(stem) in {fold(name) for name in _BROWSER_EXES}
+#     What is true is decided per window, by looking at what came back: a
+#     window that reports almost nothing is thin, whatever program it belongs
+#     to, and the caller is told to read it visually. That rule needs no names.
 
 
 # A window that blew its budget once is not asked again. Re-asking costs the
@@ -306,6 +344,19 @@ def _looks_like_browser(process_name: str) -> bool:
 # already been told to use vision for this surface.
 _slow_windows: set[str] = set()
 _slow_lock = threading.Lock()
+
+
+class PartialScan(TimeoutError):
+    """The budget ran out part way through a tree walk. The walk is breadth
+    first, so what it holds is the window's shallow, big, obvious controls -
+    kept, not thrown away. Measured (2026-10-13): a file manager showing a
+    full folder blew the budget once, was read as NOTHING from then on, and
+    the agent guessed a checkbox's state from the picture and got it wrong."""
+
+    def __init__(self, elements: list, title: str = ""):
+        super().__init__("accessibility scan exceeded its budget")
+        self.elements = elements
+        self.title = title
 
 
 def _is_slow(key: str) -> bool:
@@ -356,6 +407,17 @@ class Element:
     # one of these" is a rule that has to hold in all of them. core/screenact.py
     # refuses to type into a protected element even when told to.
     protected: bool = False
+    # A checkbox, radio button or toggle's state, as the platform reports it:
+    # True on / selected, False off, None when it does not say (or it is not
+    # that kind of control). Read, never guessed from a dozen pixels:
+    # measured, a model clicked a folder-options checkbox three times because
+    # it could not tell from the picture whether the tick was there.
+    checked: Optional[bool] = None
+    # An item of a list, a tree, a table or a tab strip that is selected, as
+    # the platform reports it (None when it does not say). A selected file is
+    # a light tint the model could not see; it clicked files again and again
+    # to "select" them (2026-10-14).
+    selected: Optional[bool] = None
 
     @property
     def center(self) -> tuple[int, int]:
@@ -407,6 +469,8 @@ class Element:
             d["scrollable"] = True
         if self.protected:
             d["protected"] = True
+        if self.checked is not None:
+            d["checked"] = self.checked
         if verbose:
             d["depth"] = self.depth
         return d
@@ -932,6 +996,8 @@ def _scan_windows(hwnd: Any, scale: float, deadline: float) -> list[Element]:
     visited = 0
     while frontier and len(out) < MAX_ELEMENTS:
         if time.monotonic() > deadline:
+            if out:
+                raise PartialScan(out)
             raise TimeoutError("accessibility scan exceeded its budget")
 
         # Let everything else breathe, every so often.
@@ -968,6 +1034,16 @@ def _scan_windows(hwnd: Any, scale: float, deadline: float) -> list[Element]:
 # backend, and these three have been fixed since UI Automation shipped.
 _UIA_VALUE_PATTERN = 10002
 _UIA_TEXT_PATTERN = 10014
+_UIA_TOGGLE_PATTERN = 10015
+_UIA_SELECTION_ITEM_PATTERN = 10010
+# Control types whose on/off state is worth reading. Only these: each read is
+# a cross-process call, and a list of a thousand items is not worth that. A
+# tree item is here because classic settings lists are trees of checkboxes
+# (measured: Windows' own Folder Options "Advanced settings").
+# "button": a switch in a modern settings page is a BUTTON with a toggle state
+# (measured: every startup-app switch, so a switched one "did not work" and
+# was clicked back, 2026-10-14). A plain button has no toggle and says nothing.
+_UIA_STATEFUL = frozenset({"checkbox", "radiobutton", "togglebutton", "treeitem", "button"})
 _UIA_TEXT_LIMIT = 400          # a document can be a novel; a postcondition is not
 
 # Roles whose CONTENT is a different thing from their label, and therefore
@@ -1047,6 +1123,60 @@ def _uia_value(info: Any, role: str, name: str) -> str:
     return ""
 
 
+_UIA_SELECTABLE = frozenset({"listitem", "dataitem", "treeitem", "tabitem"})
+
+
+def _uia_selected(info: Any, ctrl: str) -> Optional[bool]:
+    """Is this item selected (SelectionItemPattern)? None when it is not an
+    item or does not say."""
+    if ctrl not in _UIA_SELECTABLE:
+        return None
+    raw = getattr(info, "element", None)
+    if raw is None:
+        return None
+    try:
+        from comtypes.gen import UIAutomationClient as _UIA
+        pattern = raw.GetCurrentPattern(_UIA_SELECTION_ITEM_PATTERN)
+        if pattern:
+            return bool(pattern.QueryInterface(_UIA.IUIAutomationSelectionItemPattern).CurrentIsSelected)
+    except Exception:
+        pass
+    return None
+
+
+def _uia_checked(info: Any, ctrl: str) -> Optional[bool]:
+    """On or off, for a checkbox, a radio button or a toggle button: UIA's
+    TogglePattern (on / off / mixed), else SelectionItemPattern (a radio
+    button is "selected"). None when the control does not say."""
+    if ctrl not in _UIA_STATEFUL:
+        return None
+    raw = getattr(info, "element", None)
+    if raw is None:
+        return None
+    try:
+        from comtypes.gen import UIAutomationClient as _UIA
+    except Exception:
+        return None
+    try:
+        pattern = raw.GetCurrentPattern(_UIA_TOGGLE_PATTERN)
+        if pattern:
+            state = int(pattern.QueryInterface(_UIA.IUIAutomationTogglePattern).CurrentToggleState)
+            return {0: False, 1: True}.get(state)
+    except Exception:
+        pass
+    if ctrl != "radiobutton":
+        # A tree item that is merely SELECTED is not "checked": only a radio
+        # button's selection is its state.
+        return None
+    try:
+        pattern = raw.GetCurrentPattern(_UIA_SELECTION_ITEM_PATTERN)
+        if pattern:
+            return bool(pattern.QueryInterface(_UIA.IUIAutomationSelectionItemPattern).CurrentIsSelected)
+    except Exception:
+        pass
+    return None
+
+
 def _element_from_uia(info: Any, eid: int, depth: int, scale: float) -> Optional[Element]:
     """One UIAElementInfo to one Element, or None if it is not worth carrying.
 
@@ -1124,6 +1254,8 @@ def _element_from_uia(info: Any, eid: int, depth: int, scale: float) -> Optional
         enabled=enabled, focused=False,
         scrollable=role in (ROLE_LIST, ROLE_TABLE, ROLE_TREE, ROLE_GROUP),
         depth=depth, protected=protected,
+        checked=_uia_checked(info, ctrl.replace(" ", "").lower()),
+        selected=_uia_selected(info, ctrl.replace(" ", "").lower()),
     )
 
 
@@ -1154,6 +1286,8 @@ def _scan_mac(pid: int, deadline: float) -> tuple[list[Element], str]:
 
     while frontier and len(out) < MAX_ELEMENTS:
         if time.monotonic() > deadline:
+            if out:
+                raise PartialScan(out, title)
             raise TimeoutError("accessibility scan exceeded its budget")
 
         node, depth = frontier.pop(0)
@@ -1236,6 +1370,14 @@ def _element_from_ax(AS: Any, node: Any, eid: int, depth: int
 
     enabled = bool(_ax_attr(AS, node, "AXEnabled"))
     focused = bool(_ax_attr(AS, node, "AXFocused"))
+    # A checkbox's or radio button's AXValue is its state: 1 on, 0 off.
+    checked = None
+    if role in (ROLE_CHECKBOX, ROLE_RADIO) and isinstance(value_raw, (int, float)) \
+            and not isinstance(value_raw, bool) and value_raw in (0, 1):
+        checked = bool(value_raw)
+        value = ""
+    elif role in (ROLE_CHECKBOX, ROLE_RADIO) and isinstance(value_raw, bool):
+        checked = value_raw
 
     if not name and not value and role in (ROLE_OTHER, ROLE_GROUP):
         return None, window_title
@@ -1245,7 +1387,7 @@ def _element_from_ax(AS: Any, node: Any, eid: int, depth: int
         left=left, top=top, width=width, height=height,
         enabled=enabled, focused=focused,
         scrollable=role in (ROLE_LIST, ROLE_TABLE, ROLE_TREE, ROLE_GROUP),
-        depth=depth, protected=protected,
+        depth=depth, protected=protected, checked=checked,
     ), window_title
 
 
@@ -1269,6 +1411,8 @@ def _scan_linux(window: Any, deadline: float) -> list[Element]:
 
     while frontier and len(out) < MAX_ELEMENTS:
         if time.monotonic() > deadline:
+            if out:
+                raise PartialScan(out)
             raise TimeoutError("accessibility scan exceeded its budget")
 
         node, depth = frontier.pop(0)
@@ -1673,32 +1817,165 @@ def capture(monitor: Optional[dict] = None) -> tuple[Any, dict, float]:
     return image, monitor, (px if px > 0 else 1.0)
 
 
+def _has_terminal() -> bool:
+    """Is this process attached to a terminal a person can type into?
+
+    Windows: a console window exists for it (python.exe from a shell or an
+    editor; never pythonw.exe from a shortcut). Elsewhere: one of the standard
+    streams is a tty.
+    """
+    try:
+        if _OS == "windows":
+            import ctypes
+            return bool(ctypes.WinDLL("kernel32").GetConsoleWindow())
+        return any(os.isatty(fd) for fd in (0, 1, 2))
+    except Exception:
+        return False
+
+
+def _desktop_shell_pids() -> set[int]:
+    """The processes that draw the desktop itself: the taskbar, the desktop,
+    the dock or panel. Never the assistant, whoever launched it.
+
+    Asked of the platform, never by process name: Windows names its shell
+    window, and X11 window types say DESKTOP and DOCK in every language.
+    """
+    pids: set[int] = set()
+    try:
+        if _OS == "windows":
+            import ctypes
+            from ctypes import wintypes
+            user32 = ctypes.WinDLL("user32")
+            user32.FindWindowW.restype = wintypes.HWND
+            user32.GetShellWindow.restype = wintypes.HWND
+            for hwnd in (user32.GetShellWindow(),
+                         user32.FindWindowW("Shell_TrayWnd", None)):
+                if hwnd:
+                    pid = wintypes.DWORD(0)
+                    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+                    if pid.value:
+                        pids.add(int(pid.value))
+        elif _OS == "linux":
+            disp = _x11_display()
+            if disp is not None:
+                try:
+                    from Xlib import X
+                    root = disp.screen().root
+                    wtype = disp.intern_atom("_NET_WM_WINDOW_TYPE")
+                    shellish = {disp.intern_atom("_NET_WM_WINDOW_TYPE_DESKTOP"),
+                                disp.intern_atom("_NET_WM_WINDOW_TYPE_DOCK")}
+                    clients = root.get_full_property(
+                        disp.intern_atom("_NET_CLIENT_LIST"), X.AnyPropertyType)
+                    for wid in (clients.value if clients is not None else []):
+                        try:
+                            window = disp.create_resource_object("window", int(wid))
+                            prop = window.get_full_property(wtype, X.AnyPropertyType)
+                            if prop is not None and shellish & set(prop.value):
+                                pid = _x11_pid(disp, window)
+                                if pid:
+                                    pids.add(pid)
+                        except Exception:
+                            continue
+                finally:
+                    disp.close()
+        # macOS: an app started from Finder or the Dock is a child of launchd,
+        # so the desktop's own processes are never among its ancestors.
+    except Exception:
+        pass
+    return pids
+
+
+_host_pids: Optional[frozenset] = None
+_host_lock = threading.Lock()
+
+
+def _terminal_host_pids() -> frozenset:
+    """The processes whose windows host the terminal the assistant runs in.
+
+    WHY ANCESTORS, AND WHY ONLY SOMETIMES
+        Started from a terminal or an editor's terminal, the assistant lives
+        inside somebody else's window, and keystrokes sent there can reach its
+        own command line — one Ctrl+C and it is gone. Those windows belong to
+        its ancestors, so they are protected.
+
+        Started from a shortcut, from autostart or by double-clicking, the
+        ancestor is the DESKTOP SHELL. Counting that as the assistant made the
+        taskbar, the desktop and every file-manager window untouchable — the
+        screen agent refused to click the Start button. So ancestors count only
+        when there is a terminal to protect, and the desktop shell never does.
+
+    Fixed for the life of the process, so worked out once.
+    """
+    global _host_pids
+    with _host_lock:
+        if _host_pids is not None:
+            return _host_pids
+        found: set[int] = set()
+        if _has_terminal():
+            try:
+                import psutil
+                parent = psutil.Process(os.getpid()).parent()
+                seen: set[int] = set()
+                while parent is not None and parent.pid not in seen and parent.pid > 1:
+                    seen.add(parent.pid)
+                    found.add(parent.pid)
+                    parent = parent.parent()
+            except Exception:
+                pass
+            found -= _desktop_shell_pids()
+        _host_pids = frozenset(found)
+        return _host_pids
+
+
+_own_cache: dict[int, tuple[float, bool]] = {}
+_own_cache_lock = threading.Lock()
+_OWN_CACHE_S = 5.0
+
+
 def _is_own_window(pid: int) -> bool:
     """Does this process belong to the assistant?
 
-    The pid comparison answers it for every ordinary run, packaged or from
-    source, because the interface and this code live in one process. The
-    executable comparison behind it catches the case where they do not — a
-    future split, a helper that owns a window — and it is free, because
-    appidentity caches its answer for the life of the process.
+    Three answers, each narrow on purpose:
+      * this process — where the interface lives on every ordinary run;
+      * a helper it started that runs this same interpreter;
+      * the terminal hosting it, when it runs in one (see _terminal_host_pids).
 
-    Cheap on purpose: this runs before every single look.
+    NOT "any process running an executable our ancestors run". That was the
+    old rule, and when the assistant was started from a shortcut its ancestor
+    was the desktop shell: the taskbar, the desktop and every file-manager
+    window were treated as the assistant's own, so none of them could be
+    clicked. Nor is any other program that happens to run the same
+    interpreter the assistant — only one this process started.
+
+    Cheap: the answer for a pid is remembered for a few seconds, because this
+    runs before every look and every click.
     """
     if not pid:
         return False
+    pid = int(pid)
     if pid == os.getpid():
         return True
-    try:
-        import psutil
-        # self_exes(), not own_exes(): the second one includes whatever this
-        # process has launched, so after opening Chrome it would answer that
-        # every Chrome window on the machine is the assistant's own and refuse
-        # to read any of them. Which is exactly what it did.
-        from core.appidentity import self_exes
-        exe = psutil.Process(int(pid)).exe()
-        return bool(exe) and os.path.normcase(exe) in self_exes()
-    except Exception:
-        return False
+    now = time.monotonic()
+    with _own_cache_lock:
+        hit = _own_cache.get(pid)
+        if hit is not None and now - hit[0] < _OWN_CACHE_S:
+            return hit[1]
+    answer = pid in _terminal_host_pids()
+    if not answer:
+        try:
+            import psutil
+            proc = psutil.Process(pid)
+            exe = proc.exe()
+            import sys
+            if exe and os.path.normcase(exe) == os.path.normcase(sys.executable or ""):
+                answer = any(p.pid == os.getpid() for p in proc.parents())
+        except Exception:
+            answer = False
+    with _own_cache_lock:
+        if len(_own_cache) > 256:
+            _own_cache.clear()
+        _own_cache[pid] = (now, answer)
+    return answer
 
 
 def is_own_pid(pid: int) -> bool:
@@ -1798,6 +2075,39 @@ def foreground_pid() -> int:
         return 0
 
 
+_user32_handle: Any = None
+
+
+def _user32() -> Any:
+    """A private, cached handle on user32 with the prototypes this file needs.
+
+    Private so the prototypes set here never leak into anybody else's calls
+    through the shared windll object; cached because the visibility map below
+    asks it about a thousand points per picture.
+    """
+    global _user32_handle
+    if _user32_handle is None:
+        import ctypes
+        from ctypes import wintypes
+        handle = ctypes.WinDLL("user32")
+        handle.WindowFromPoint.argtypes = [wintypes.POINT]
+        handle.WindowFromPoint.restype = wintypes.HWND
+        _user32_handle = handle
+    return _user32_handle
+
+
+def _win_pid_at(x: int, y: int) -> int:
+    import ctypes
+    from ctypes import wintypes
+    user32 = _user32()
+    hwnd = user32.WindowFromPoint(wintypes.POINT(int(x), int(y)))
+    if not hwnd:
+        return 0
+    pid = wintypes.DWORD(0)
+    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    return int(pid.value)
+
+
 def window_pid_at(x: int, y: int) -> int:
     """The process owning the window at this point. 0 when unknown.
 
@@ -1807,19 +2117,7 @@ def window_pid_at(x: int, y: int) -> int:
     """
     try:
         if _OS == "windows":
-            import ctypes
-            from ctypes import wintypes
-            # A private handle on user32, so the prototypes set here never
-            # leak into anybody else's calls through the shared windll object.
-            user32 = ctypes.WinDLL("user32")
-            user32.WindowFromPoint.argtypes = [wintypes.POINT]
-            user32.WindowFromPoint.restype = wintypes.HWND
-            hwnd = user32.WindowFromPoint(wintypes.POINT(int(x), int(y)))
-            if not hwnd:
-                return 0
-            pid = wintypes.DWORD(0)
-            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-            return int(pid.value)
+            return _win_pid_at(x, y)
         if _OS == "mac":
             for pid, (left, top, width, height) in _quartz_windows(False):
                 if left <= x < left + width and top <= y < top + height:
@@ -1904,6 +2202,348 @@ def own_window_rects() -> list[tuple[int, int, int, int]]:
         return []
 
 
+def _x11_stacking_owner_at() -> Optional[Callable[[int, int], int]]:
+    """X11: a function (x, y) -> pid of the topmost client window there."""
+    disp = _x11_display()
+    if disp is None:
+        return None
+    try:
+        from Xlib import X
+        root = disp.screen().root
+        stack = root.get_full_property(
+            disp.intern_atom("_NET_CLIENT_LIST_STACKING"), X.AnyPropertyType)
+        windows: list[tuple[int, tuple]] = []
+        for wid in reversed(list(stack.value if stack is not None else [])):
+            window = disp.create_resource_object("window", int(wid))
+            try:
+                geometry = window.get_geometry()
+                origin = window.translate_coords(root, 0, 0)
+                windows.append((_x11_pid(disp, window),
+                                (-int(origin.x), -int(origin.y),
+                                 int(geometry.width), int(geometry.height))))
+            except Exception:
+                continue
+    finally:
+        disp.close()
+
+    def owner(x: int, y: int) -> int:
+        for pid, (left, top, width, height) in windows:
+            if left <= x < left + width and top <= y < top + height:
+                return pid
+        return 0
+    return owner
+
+
+def own_visible_regions(step: int = 16) -> list[tuple[int, int, int, int]]:
+    """The parts of the assistant's windows that are actually VISIBLE on screen.
+
+    WHY A WINDOW'S RECTANGLE IS NOT ENOUGH
+        Pictures sent to a model have the assistant's own windows painted over.
+        Painting the whole rectangle was wrong whenever another window sat on
+        top of the assistant: the assistant's window was behind the browser,
+        and the middle of the browser — the video, the comment box — went grey.
+        Watched in a real run: the model reported "a large grey box obscuring
+        the page" and scrolled for a dozen steps looking for a comment field
+        that was under the paint.
+
+    So the question is asked the way the operating system itself answers "what
+    would a click here hit": a grid over each of the assistant's windows, each
+    cell painted only if the assistant owns the topmost window there. Windows'
+    own hit-test skips transparent overlays; on macOS the on-screen list is
+    already front to back; on X11 the stacking order is. Runs of owned cells are
+    joined per row, so the result is a few rectangles, not a thousand.
+    """
+    rects = own_window_rects()
+    if not rects:
+        return []
+    me = os.getpid()
+    try:
+        if _OS == "windows":
+            owner = _win_pid_at
+        elif _OS == "mac":
+            listed = _quartz_windows(False)
+
+            def owner(x: int, y: int) -> int:
+                for pid, (left, top, width, height) in listed:
+                    if left <= x < left + width and top <= y < top + height:
+                        return pid
+                return 0
+        else:
+            owner = _x11_stacking_owner_at()
+            if owner is None:
+                return rects
+    except Exception:
+        return rects
+
+    step = max(4, int(step))
+    regions: list[tuple[int, int, int, int]] = []
+    for left, top, width, height in rects:
+        for y in range(top, top + height, step):
+            run_start: Optional[int] = None
+            for x in range(left, left + width + step, step):
+                inside = x < left + width
+                mine = False
+                if inside:
+                    try:
+                        mine = owner(x + step // 2, y + step // 2) == me
+                    except Exception:
+                        mine = True      # cannot tell: keep hiding it
+                if mine and run_start is None:
+                    run_start = x
+                elif not mine and run_start is not None:
+                    regions.append((run_start, y,
+                                    min(x, left + width) - run_start,
+                                    min(step, top + height - y)))
+                    run_start = None
+    return regions
+
+
+_PRODUCT_NAMES: dict[str, str] = {}
+
+
+def _product_name(exe_path: str) -> str:
+    """What a program calls itself in its own file ("Opera GX Internet
+    Browser", "Blender"): the FileDescription and ProductName of the
+    executable's version information, joined. "" when it has none. Cached."""
+    if not exe_path:
+        return ""
+    if exe_path in _PRODUCT_NAMES:
+        return _PRODUCT_NAMES[exe_path]
+    found = ""
+    try:
+        import ctypes
+        from ctypes import wintypes
+        version = ctypes.WinDLL("version")
+        size = version.GetFileVersionInfoSizeW(exe_path, None)
+        if size:
+            data = ctypes.create_string_buffer(size)
+            if version.GetFileVersionInfoW(exe_path, 0, size, data):
+                ptr, length = ctypes.c_void_p(), wintypes.UINT(0)
+                pairs = []
+                if version.VerQueryValueW(data, "\\VarFileInfo\\Translation",
+                                          ctypes.byref(ptr), ctypes.byref(length)) and length.value >= 4:
+                    words = (ctypes.c_ushort * (length.value // 2)).from_address(ptr.value)
+                    pairs = [(words[i], words[i + 1]) for i in range(0, len(words) - 1, 2)]
+                pairs += [(0x0409, 0x04B0), (0x0409, 0x04E4)]
+                names: list[str] = []
+                for lang, page in pairs:
+                    for key in ("FileDescription", "ProductName"):
+                        query = f"\\StringFileInfo\\{lang:04x}{page:04x}\\{key}"
+                        if version.VerQueryValueW(data, query, ctypes.byref(ptr),
+                                                  ctypes.byref(length)) and length.value:
+                            value = ctypes.wstring_at(ptr.value, length.value).strip("\x00 ").strip()
+                            if value and value not in names:
+                                names.append(value)
+                    if names:
+                        break
+                found = " / ".join(names)[:200]
+    except Exception:
+        found = ""
+    _PRODUCT_NAMES[exe_path] = found
+    return found
+
+
+def taskbar_windows() -> list[dict]:
+    """The windows the taskbar shows, front to back - minimised ones too.
+
+    Each is {"hwnd", "pid", "process", "title", "product", "minimized"}:
+    "product" is the program's own name for itself (_product_name). The
+    assistant's own windows and the desktop shell are left out, and so are
+    windows the taskbar does not show: invisible, cloaked (another virtual
+    desktop, a suspended store app), tool windows and owned ones unless they
+    ask to be on the taskbar. Windows only; [] elsewhere. Never raises.
+
+    front_windows() answers "what is on the screen" and skips minimised
+    windows; this answers "what is open", which is where a person looks to
+    switch to a program (beta 2026-10-12: a minimised browser was not found).
+    """
+    if _OS != "windows":
+        return []
+    out: list[dict] = []
+    try:
+        import ctypes
+        from ctypes import wintypes
+        import psutil
+        user32 = ctypes.WinDLL("user32")
+        try:
+            dwm = ctypes.WinDLL("dwmapi")
+        except Exception:
+            dwm = None
+        GWL_EXSTYLE, WS_EX_TOOLWINDOW, WS_EX_APPWINDOW, GW_OWNER = -20, 0x80, 0x40000, 4
+        user32.GetWindow.restype = wintypes.HWND
+        shell = _desktop_shell_pids()
+        order: list = []
+        callback = ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
+
+        def visit(hwnd, _param):
+            order.append(hwnd)
+            return True
+
+        user32.EnumWindows(callback(visit), 0)
+        exes: dict[int, tuple[str, str]] = {}
+        for hwnd in order:
+            try:
+                if not user32.IsWindowVisible(hwnd):
+                    continue
+                ex = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+                owned = bool(user32.GetWindow(hwnd, GW_OWNER))
+                if (owned or ex & WS_EX_TOOLWINDOW) and not ex & WS_EX_APPWINDOW:
+                    continue
+                if dwm is not None:
+                    cloaked = wintypes.DWORD(0)
+                    dwm.DwmGetWindowAttribute(hwnd, 14, ctypes.byref(cloaked), ctypes.sizeof(cloaked))
+                    if cloaked.value:
+                        continue
+                length = user32.GetWindowTextLengthW(hwnd)
+                buf = ctypes.create_unicode_buffer(length + 1)
+                user32.GetWindowTextW(hwnd, buf, length + 1)
+                title = buf.value or ""
+                pid = wintypes.DWORD(0)
+                user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+                pid = int(pid.value)
+                if not title.strip() or not pid or pid in shell or _is_own_window(pid):
+                    continue
+                if pid not in exes:
+                    try:
+                        proc = psutil.Process(pid)
+                        exes[pid] = (proc.name(), proc.exe())
+                    except Exception:
+                        exes[pid] = ("", "")
+                name, path = exes[pid]
+                out.append({"hwnd": int(hwnd), "pid": pid, "process": name, "title": title,
+                            "product": _product_name(path),
+                            "minimized": bool(user32.IsIconic(hwnd))})
+            except Exception:
+                continue
+    except Exception:
+        return out
+    return out
+
+
+def front_windows(limit: int = 12) -> list[tuple[int, str, str]]:
+    """Other programs' ordinary windows, front to back, as (pid, process, title).
+
+    The assistant's own windows and the desktop shell are left out, as are
+    minimised, invisible, tool and owned windows. It is the answer to "what was
+    the person looking at before they spoke to the assistant": the first entry.
+    Never raises; an empty list when the platform will not say.
+    """
+    out: list[tuple[int, str, str]] = []
+    shell = _desktop_shell_pids()
+    names: dict[int, str] = {}
+
+    def name_of(pid: int) -> str:
+        if pid not in names:
+            try:
+                import psutil
+                names[pid] = psutil.Process(pid).name()
+            except Exception:
+                names[pid] = ""
+        return names[pid]
+
+    def keep(pid: int, title: str) -> bool:
+        return bool(pid) and pid not in shell and not _is_own_window(pid) \
+            and bool(title.strip())
+
+    try:
+        if _OS == "windows":
+            import ctypes
+            from ctypes import wintypes
+            user32 = ctypes.WinDLL("user32")
+            dwm = None
+            try:
+                dwm = ctypes.WinDLL("dwmapi")
+            except Exception:
+                pass
+            GWL_EXSTYLE, WS_EX_TOOLWINDOW, GW_OWNER = -20, 0x00000080, 4
+            user32.GetWindow.restype = wintypes.HWND
+            order: list[int] = []
+            callback = ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
+
+            def visit(hwnd, _param):
+                order.append(hwnd)
+                return True
+
+            # EnumWindows walks top-level windows in Z order, topmost first.
+            user32.EnumWindows(callback(visit), 0)
+            for hwnd in order:
+                try:
+                    if not user32.IsWindowVisible(hwnd) or user32.IsIconic(hwnd):
+                        continue
+                    if user32.GetWindow(hwnd, GW_OWNER):
+                        continue
+                    if user32.GetWindowLongW(hwnd, GWL_EXSTYLE) & WS_EX_TOOLWINDOW:
+                        continue
+                    if dwm is not None:
+                        cloaked = wintypes.DWORD(0)
+                        # DWMWA_CLOAKED: suspended store apps, other virtual desktops
+                        dwm.DwmGetWindowAttribute(hwnd, 14, ctypes.byref(cloaked),
+                                                  ctypes.sizeof(cloaked))
+                        if cloaked.value:
+                            continue
+                    rect = wintypes.RECT()
+                    if not user32.GetWindowRect(hwnd, ctypes.byref(rect)) or \
+                            rect.right - rect.left < 80 or rect.bottom - rect.top < 60:
+                        continue
+                    length = user32.GetWindowTextLengthW(hwnd)
+                    buf = ctypes.create_unicode_buffer(length + 1)
+                    user32.GetWindowTextW(hwnd, buf, length + 1)
+                    pid = wintypes.DWORD(0)
+                    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+                    if keep(int(pid.value), buf.value or ""):
+                        out.append((int(pid.value), name_of(int(pid.value)), buf.value))
+                except Exception:
+                    continue
+                if len(out) >= limit:
+                    break
+        elif _OS == "mac":
+            import Quartz
+            options = (Quartz.kCGWindowListOptionOnScreenOnly
+                       | Quartz.kCGWindowListExcludeDesktopElements)
+            for entry in Quartz.CGWindowListCopyWindowInfo(
+                    options, Quartz.kCGNullWindowID) or []:
+                try:
+                    if int(entry.get("kCGWindowLayer", 0)) != 0:
+                        continue
+                    pid = int(entry.get("kCGWindowOwnerPID", 0))
+                    title = str(entry.get("kCGWindowName") or "") or \
+                        str(entry.get("kCGWindowOwnerName") or "")
+                    if keep(pid, title):
+                        out.append((pid, str(entry.get("kCGWindowOwnerName") or ""), title))
+                except Exception:
+                    continue
+                if len(out) >= limit:
+                    break
+        else:
+            disp = _x11_display()
+            if disp is not None:
+                try:
+                    from Xlib import X
+                    root = disp.screen().root
+                    stack = root.get_full_property(
+                        disp.intern_atom("_NET_CLIENT_LIST_STACKING"), X.AnyPropertyType)
+                    name_atom = disp.intern_atom("_NET_WM_NAME")
+                    for wid in reversed(list(stack.value if stack is not None else [])):
+                        try:
+                            window = disp.create_resource_object("window", int(wid))
+                            prop = window.get_full_property(name_atom, 0)
+                            title = prop.value.decode("utf-8", "replace") \
+                                if prop is not None and isinstance(prop.value, bytes) \
+                                else str(window.get_wm_name() or "")
+                            pid = _x11_pid(disp, window)
+                            if keep(pid, title):
+                                out.append((pid, name_of(pid), title))
+                        except Exception:
+                            continue
+                        if len(out) >= limit:
+                            break
+                finally:
+                    disp.close()
+    except Exception:
+        return out
+    return out
+
+
 def _foreground_rect(handle: Any, pid: int, scale: float) -> tuple[int, int, int, int]:
     """The foreground window's rectangle, in mouse coordinates. Never raises."""
     try:
@@ -1935,7 +2575,7 @@ def _accessibility_source() -> str:
     return {"windows": "uia", "mac": "ax", "linux": "atspi"}[_OS]
 
 
-def _thinness_reason(app: str, elements: list[Element],
+def _thinness_reason(elements: list[Element],
                      bounds: tuple[int, int, int, int]) -> str:
     """Empty string when this tree is worth trusting, a sentence when it is not.
 
@@ -1958,10 +2598,6 @@ def _thinness_reason(app: str, elements: list[Element],
         # A genuinely tiny window really can have nothing in it.
         return ""
 
-    if _looks_like_browser(app):
-        return ("this is a web browser and it does not expose page content to "
-                "the accessibility system; drive pages with the browser tool "
-                "instead of clicking them, or look at the screen visually")
     return ("this window draws its own controls and exposes almost nothing to "
             "the accessibility system; it has to be read visually")
 
@@ -1991,6 +2627,7 @@ def look(*, budget_s: float = SCAN_BUDGET_S, allow_ocr: bool = True) -> View:
     OCR fills in with a view that is marked degraded. Failing that, a View
     comes back with degraded=True and a reason a model can read aloud.
     """
+    ensure_per_monitor_dpi()
     started = time.monotonic()
     deadline = started + max(0.2, budget_s)
     scale = _physical_to_logical()
@@ -2029,9 +2666,9 @@ def look(*, budget_s: float = SCAN_BUDGET_S, allow_ocr: bool = True) -> View:
         # There is nothing to be gained by reading it either. The agent's job is
         # on somebody else's window; its own HUD is never the target, and no
         # plan should ever be written against it.
-        reason = ("the assistant's own window is in front, so there is nothing "
-                  "here to work on; the task's own program has to be in front "
-                  "first")
+        reason = ("the assistant's own window, or the terminal it runs in, is "
+                  "in front, so there is nothing here to work on; the task's "
+                  "own program has to be in front first")
         view.source = "self"
         view.degraded = True
         view.reason = reason
@@ -2044,18 +2681,24 @@ def look(*, budget_s: float = SCAN_BUDGET_S, allow_ocr: bool = True) -> View:
     else:
         try:
             elements: list[Element] = []
-            if _OS == "windows" and _HAS_PYWINAUTO and handle:
-                elements = _scan_windows(handle, scale, deadline)
-                view.source = "uia"
-            elif _OS == "mac" and _HAS_PYOBJC and pid:
-                elements, ax_title = _scan_mac(pid, deadline)
-                view.source = "ax"
-                if ax_title and not view.title:
-                    view.title = ax_title
-            elif _OS == "linux" and _HAS_ATSPI:
-                elements = _scan_linux(handle, deadline)
-                view.source = "atspi"
-            else:
+            partial = False
+            try:
+                if _OS == "windows" and _HAS_PYWINAUTO and handle:
+                    view.source = "uia"
+                    elements = _scan_windows(handle, scale, deadline)
+                elif _OS == "mac" and _HAS_PYOBJC and pid:
+                    view.source = "ax"
+                    elements, ax_title = _scan_mac(pid, deadline)
+                    if ax_title and not view.title:
+                        view.title = ax_title
+                elif _OS == "linux" and _HAS_ATSPI:
+                    view.source = "atspi"
+                    elements = _scan_linux(handle, deadline)
+            except PartialScan as cut:
+                elements, partial = cut.elements, True
+                if cut.title and not view.title:
+                    view.title = cut.title
+            if not view.source or view.source == "none":
                 reason = ("no accessibility package is installed for this "
                           "platform: " + ", ".join(missing_packages()))
 
@@ -2071,11 +2714,13 @@ def look(*, budget_s: float = SCAN_BUDGET_S, allow_ocr: bool = True) -> View:
                 # against the screen, so the "a tiny window really can be
                 # empty" exemption could never apply to anything.
                 thin = _thinness_reason(
-                    view.app, elements,
-                    view.window_rect if view.window_rect[2] else bounds)
+                    elements, view.window_rect if view.window_rect[2] else bounds)
                 if not thin:
                     view.elements = elements
                     view.degraded = False
+                    if partial:
+                        view.reason = ("the window is large: its controls were read only "
+                                       "part way, the biggest and most visible first")
                     view.digest = _digest_elements(view.app, view.title, elements)
                     view.stable_digest = _digest_stable(view.app, view.title,
                                                         elements)
@@ -2132,6 +2777,234 @@ def look(*, budget_s: float = SCAN_BUDGET_S, allow_ocr: bool = True) -> View:
         view.stable_digest = view.digest
     view.scan_ms = (time.monotonic() - started) * 1000.0
     return view
+
+
+def focused_editable() -> Optional[bool]:
+    """Is the keyboard focus in a place to write — a text field, a search or
+    address box, an editable combo box? True / False when the platform says,
+    None when it cannot tell. Never raises.
+
+    Asked of the accessibility API, in the role vocabulary of the platform
+    (UIA "Edit", AX "AXTextField"), never of a label, so it holds in every
+    language. A whole document surface is deliberately "cannot tell": select
+    all in it would select the document, not a field. The assistant's own
+    window is never an answer of True.
+    """
+    ensure_per_monitor_dpi()
+    try:
+        if _OS == "windows" and _HAS_PYWINAUTO:
+            from pywinauto.uia_defines import IUIA
+            from pywinauto.uia_element_info import UIAElementInfo
+            info = UIAElementInfo(IUIA().iuia.GetFocusedElement())
+            pid = int(getattr(info, "process_id", 0) or 0)
+            if pid and is_own_pid(pid):
+                return False
+            ctrl = str(getattr(info, "control_type", "") or "").replace(" ", "").lower()
+            if ctrl in ("edit", "combobox"):
+                return True
+            return None if ctrl in ("document", "pane", "custom", "") else False
+        if _OS == "mac" and _HAS_PYOBJC:
+            import ApplicationServices as AS
+            system = AS.AXUIElementCreateSystemWide()
+            err, node = AS.AXUIElementCopyAttributeValue(system, "AXFocusedUIElement", None)
+            if err or node is None:
+                return None
+            role = str(_ax_attr(AS, node, "AXRole") or "")
+            if role in ("AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"):
+                return True
+            return None if role in ("AXWebArea", "AXGroup", "") else False
+    except Exception:
+        return None
+    return None
+
+
+def window_at(x: int, y: int) -> Optional[tuple[tuple[int, int, int, int], float]]:
+    """((left, top, width, height), scale) of the top-level window under a
+    point, in mouse units, with its display scale (1.0 = 96 dpi) - or None
+    when the platform will not say. Never raises. Windows only for now."""
+    ensure_per_monitor_dpi()
+    if _OS != "windows":
+        return None
+    try:
+        import ctypes
+        from ctypes import wintypes
+        user32 = ctypes.WinDLL("user32")
+        user32.WindowFromPoint.restype = wintypes.HWND
+        user32.WindowFromPoint.argtypes = (wintypes.POINT,)
+        user32.GetAncestor.restype = wintypes.HWND
+        hwnd = user32.WindowFromPoint(wintypes.POINT(int(x), int(y)))
+        root = user32.GetAncestor(hwnd, 2) if hwnd else None         # GA_ROOT
+        if not root:
+            return None
+        rect = wintypes.RECT()
+        if not user32.GetWindowRect(root, ctypes.byref(rect)):
+            return None
+        try:
+            dpi = int(user32.GetDpiForWindow(root)) or 96
+        except Exception:
+            dpi = 96
+        return ((rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top), dpi / 96.0)
+    except Exception:
+        return None
+
+
+_integrity_cache: dict[int, int] = {}
+
+
+def _integrity(pid: int) -> int:
+    """The Windows integrity level of a process (0x2000 medium, 0x3000 high =
+    "run as administrator"), 0 when it cannot be read. Cached per pid."""
+    if pid in _integrity_cache:
+        return _integrity_cache[pid]
+    level = 0
+    try:
+        import ctypes
+        from ctypes import wintypes
+        kernel32 = ctypes.WinDLL("kernel32")
+        advapi32 = ctypes.WinDLL("advapi32")
+        advapi32.GetSidSubAuthorityCount.restype = ctypes.c_void_p
+        advapi32.GetSidSubAuthority.restype = ctypes.c_void_p
+        process = kernel32.OpenProcess(0x1000, False, int(pid))     # QUERY_LIMITED_INFORMATION
+        token = wintypes.HANDLE()
+        if process and advapi32.OpenProcessToken(process, 0x0008, ctypes.byref(token)):
+            buf = ctypes.create_string_buffer(64)
+            size = wintypes.DWORD()
+            if advapi32.GetTokenInformation(token, 25, buf, 64, ctypes.byref(size)):   # TokenIntegrityLevel
+                sid = ctypes.c_void_p.from_buffer(buf, 0).value
+                count = ctypes.c_ubyte.from_address(advapi32.GetSidSubAuthorityCount(ctypes.c_void_p(sid))).value
+                level = ctypes.c_ulong.from_address(
+                    advapi32.GetSidSubAuthority(ctypes.c_void_p(sid), count - 1)).value
+            kernel32.CloseHandle(token)
+        if process:
+            kernel32.CloseHandle(process)
+    except Exception:
+        level = 0
+    if len(_integrity_cache) > 256:
+        _integrity_cache.clear()
+    _integrity_cache[pid] = level
+    return level
+
+
+def outranks_us(pid: int) -> bool:
+    """True when this process runs at a higher integrity level than the
+    assistant - an administrator window. Windows (UIPI) then refuses this
+    process's mouse and keyboard input into it, silently or by holding the
+    cursor back: measured, Task Manager in front made every click "land
+    elsewhere" (2026-10-13). It can still be SEEN. Never raises; Windows only.
+
+    A level that cannot even be read counts as higher: any ordinary program of
+    the same user can be queried, so a refusal means a system process
+    (csrss.exe shows Windows' own message boxes, e.g. from `msg`) or a
+    protected one, and Windows refuses those our input too. Read as "not
+    higher", the screen agent clicked a Windows message box over and over
+    (2026-10-20)."""
+    if _OS != "windows" or not pid or is_own_pid(int(pid)):
+        return False
+    theirs, ours = _integrity(int(pid)), _integrity(os.getpid())
+    if not ours:
+        return False
+    return not theirs or theirs > ours
+
+
+def pid_at(x: int, y: int) -> int:
+    """The process owning the top-level window under a point, 0 when unknown."""
+    if _OS != "windows":
+        return 0
+    try:
+        import ctypes
+        from ctypes import wintypes
+        user32 = ctypes.WinDLL("user32")
+        user32.WindowFromPoint.restype = wintypes.HWND
+        user32.WindowFromPoint.argtypes = (wintypes.POINT,)
+        user32.GetAncestor.restype = wintypes.HWND
+        hwnd = user32.WindowFromPoint(wintypes.POINT(int(x), int(y)))
+        root = user32.GetAncestor(hwnd, 2) if hwnd else None
+        pid = wintypes.DWORD()
+        if root:
+            user32.GetWindowThreadProcessId(root, ctypes.byref(pid))
+        return int(pid.value)
+    except Exception:
+        return 0
+
+
+def foreground_pid() -> int:
+    if _OS != "windows":
+        return 0
+    try:
+        import ctypes
+        from ctypes import wintypes
+        user32 = ctypes.WinDLL("user32")
+        pid = wintypes.DWORD()
+        user32.GetWindowThreadProcessId(user32.GetForegroundWindow(), ctypes.byref(pid))
+        return int(pid.value)
+    except Exception:
+        return 0
+
+
+def focused_field_value() -> Optional[str]:
+    """The text the focused field holds now, as the platform reports it, or
+    None. Read only to decide how to type into it - never logged."""
+    try:
+        if _OS == "windows" and _HAS_PYWINAUTO:
+            from pywinauto.uia_defines import IUIA
+            import comtypes.gen.UIAutomationClient as _UIA
+            raw = IUIA().iuia.GetFocusedElement()
+            if raw is None:
+                return None
+            pid = int(raw.CurrentProcessId or 0)
+            if pid and is_own_pid(pid):
+                return None
+            pattern = raw.GetCurrentPattern(_UIA.UIA_ValuePatternId)
+            if not pattern:
+                return None
+            return str(pattern.QueryInterface(_UIA.IUIAutomationValuePattern).CurrentValue or "")
+    except Exception:
+        return None
+    return None
+
+
+def focused_field_rect() -> Optional[tuple[int, int, int, int]]:
+    """(left, top, width, height) of the place to write that has the keyboard
+    focus now, in mouse units - or None when the focus is not in one, or the
+    platform will not say. Never raises.
+
+    For "type into X" when X already has the keyboard: a rename box opened
+    with F2 holds the old name SELECTED, and clicking into it first drops the
+    selection, so the new name was typed after the old one ("bbudget",
+    measured). A person types straight away; so does the agent when the
+    focused field is where it aims.
+    """
+    ensure_per_monitor_dpi()
+    try:
+        if _OS == "windows" and _HAS_PYWINAUTO:
+            from pywinauto.uia_defines import IUIA
+            raw = IUIA().iuia.GetFocusedElement()
+            from pywinauto.uia_element_info import UIAElementInfo
+            info = UIAElementInfo(raw)
+            pid = int(getattr(info, "process_id", 0) or 0)
+            ctrl = str(getattr(info, "control_type", "") or "").replace(" ", "").lower()
+            if (pid and is_own_pid(pid)) or ctrl not in ("edit", "combobox"):
+                return None
+            r = raw.CurrentBoundingRectangle
+            width, height = int(r.right - r.left), int(r.bottom - r.top)
+            return (int(r.left), int(r.top), width, height) if width > 0 and height > 0 else None
+        if _OS == "mac" and _HAS_PYOBJC:
+            import ApplicationServices as AS
+            system = AS.AXUIElementCreateSystemWide()
+            err, node = AS.AXUIElementCopyAttributeValue(system, "AXFocusedUIElement", None)
+            if err or node is None:
+                return None
+            if str(_ax_attr(AS, node, "AXRole") or "") not in (
+                    "AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"):
+                return None
+            position, size = _ax_attr(AS, node, "AXPosition"), _ax_attr(AS, node, "AXSize")
+            ok_p, point = AS.AXValueGetValue(position, AS.kAXValueCGPointType, None)
+            ok_s, extent = AS.AXValueGetValue(size, AS.kAXValueCGSizeType, None)
+            if ok_p and ok_s and extent.width > 0 and extent.height > 0:
+                return int(point.x), int(point.y), int(extent.width), int(extent.height)
+    except Exception:
+        return None
+    return None
 
 
 def wait_stable(*, timeout_s: float = 6.0, quiet_s: float = 0.35,

@@ -1081,6 +1081,16 @@ def computer_settings(
             return outcome.failed("computer_settings",
                                   f"the volume could not be set: {e}", wanted=action)
 
+    # Window actions are no keyboard chord on Windows: Win+Down / Win+Left
+    # went to whichever window had focus - while somebody talks to the
+    # assistant, often the assistant itself. window_control finds the front
+    # window that is NOT the assistant's, acts on it, and reads it back.
+    _WINDOW = {"minimize": "minimize", "maximize": "maximize",
+               "snap_left": "snap_left", "snap_right": "snap_right"}
+    if action in _WINDOW and _OS == "Windows":
+        from actions.window_control import window_control
+        return window_control({"action": _WINDOW[action], "app": params.get("app") or ""})
+
     if action in ("type_text", "write_on_screen", "type", "write"):
         text = str(value or params.get("text", "")).strip()
         if not text:

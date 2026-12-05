@@ -36,13 +36,16 @@ WHY IT IS NOT A LIST OF APPLICATIONS
 """
 import os
 import platform
+import re
 import shutil
 import subprocess
 import threading
 import time
+from typing import Optional
 
-from core import appidentity, outcome
+from core import appidentity, installed_apps, outcome
 from core.lazyimport import LazyModule, installed
+from memory.config_manager import get_assistant_name
 
 _PYAUTOGUI = installed("pyautogui")
 pyautogui = LazyModule("pyautogui")
@@ -64,6 +67,27 @@ _SEARCH_SETTLE = 0.8
 # ─────────────────────────────────────────────────────────────────────────────
 #  Per-OS launching — no shell on any path
 # ─────────────────────────────────────────────────────────────────────────────
+def _from_catalog(app_name: str) -> Optional[bool]:
+    """Start the program the system's own list has under this name: True
+    started, False listed but would not start, None not in the list (or no
+    list could be read)."""
+    app = installed_apps.find(app_name)
+    if app is None:
+        return None
+    print(f"[open_app] {app_name!r} is {app.name!r} in the system's list")
+    return installed_apps.launch(app)
+
+
+def _last_resort(app_name: str) -> bool:
+    """The desktop's search box - ONLY when the system's list of programs
+    could not be read at all. With a list, a name it does not have is not a
+    program here, and the search box would turn it into a web search
+    (beta 2026-10-13: Enter opened the browser on "calculatorapp.exe")."""
+    if installed_apps.catalog():
+        return False
+    return _desktop_search(app_name)
+
+
 def _desktop_search(app_name: str) -> bool:
     """Type the name into the desktop's own search and press Enter.
 
@@ -80,7 +104,14 @@ def _desktop_search(app_name: str) -> bool:
         else:
             pyautogui.press("win")
         time.sleep(_SEARCH_SETTLE)
-        pyautogui.write(app_name, interval=0.05)
+        # Characters, not US-layout key presses: pyautogui.write sends the key
+        # a US keyboard would use, so on another layout "-", ":" and others
+        # arrive as different characters. core/screenact types Unicode on
+        # every platform, whatever the layout.
+        from core import screenact
+        typed = screenact.type_text(app_name)
+        if not typed.ok:
+            pyautogui.write(app_name, interval=0.05)
         time.sleep(_SEARCH_SETTLE)
         pyautogui.press("enter")
         return True
@@ -117,15 +148,22 @@ def _launch_windows(app_name: str) -> bool:
     # A scheme, not a path: "ms-settings:", "spotify:", "steam://run/...".
     # Checked before ":" appears anywhere else — a Windows path has one too,
     # at index 1, and that is a file, not a scheme.
+    # A scheme is a letter, then letters, digits, "+", "-" or "." (RFC 3986).
+    # The old test (isalnum) refused "ms-settings:" for its hyphen, so "open
+    # Settings" typed the address into the Start search instead - where it
+    # arrived as "sm-settings" (beta 2026-10-12).
     scheme, _, rest = app_name.partition(":")
-    if rest and scheme and scheme.isalnum() and len(scheme) > 1:
+    if re.fullmatch(r"[A-Za-z][A-Za-z0-9+.\-]+", scheme or "") and (rest or app_name.endswith(":")):
         try:
             os.startfile(app_name)               # noqa: S606 — no shell involved
             return True
         except Exception as exc:
             print(f"[open_app] startfile failed for {app_name!r}: {exc}")
 
-    return _desktop_search(app_name)
+    listed = _from_catalog(app_name)
+    if listed is not None:
+        return listed
+    return _last_resort(app_name)
 
 
 def _launch_macos(app_name: str) -> bool:
@@ -149,7 +187,10 @@ def _launch_macos(app_name: str) -> bool:
         except Exception:
             pass
 
-    return _desktop_search(app_name)
+    listed = _from_catalog(app_name)
+    if listed is not None:
+        return listed
+    return _last_resort(app_name)
 
 
 _LINUX_TERMINALS = [
@@ -213,7 +254,10 @@ def _launch_linux(app_name: str) -> bool:
     except Exception:
         pass
 
-    return _desktop_search(app_name)
+    listed = _from_catalog(app_name)
+    if listed is not None:
+        return listed
+    return _last_resort(app_name)
 
 
 _LAUNCHERS = {
@@ -263,7 +307,7 @@ def _launch_and_verify(player, spoken: str, launcher_name: str,
             spoken, before, timeout=_LAUNCH_TIMEOUT
         )
         if appeared is not None:
-            _log(player, f"JARVIS: {appeared.label} is open.")
+            _log(player, f"{get_assistant_name()}: {appeared.label} is open.")
             return
 
         if not requested:
@@ -275,7 +319,7 @@ def _launch_and_verify(player, spoken: str, launcher_name: str,
                        f"is NOT confirmed open - it may be slow to load, or not "
                        f"installed under that name")
 
-        _log(player, f"JARVIS: {trouble}")
+        _log(player, f"{get_assistant_name()}: {trouble}")
         _say(player, "Tell the user, in one short sentence in their own "
                      f"language: {trouble}")
     except Exception as exc:
@@ -311,7 +355,39 @@ def open_app(parameters=None, response=None, player=None,
     # application the assistant lives inside reports `started` and goes off to
     # launch a second copy of it — seen exactly that way, against a packaged
     # build whose siblings the close guard had just learnt to protect.
+    if not _startable(appidentity.launcher_name(spoken)) and not _startable(spoken):
+        # No spelling of it is installed: the name may be in another language
+        # than the system's, or a description. The system's own list decides,
+        # before anything is looked for or started under the wrong name.
+        meant = installed_apps.find_by_meaning(spoken)
+        if meant is not None:
+            print(f"[open_app] {spoken!r} means {meant.name!r} on this system")
+            spoken = meant.name
+    listed = installed_apps.find(spoken)
+    if listed is not None and _SYSTEM == "Windows":
+        # Its window on the taskbar, minimised or behind others, by the name
+        # the system shows for it: a store app's window belongs to the frame
+        # host, not to its own process, so raising the process missed a
+        # minimised Settings (2026-10-13). Checked: done only when in front.
+        try:
+            from core import screenact
+            raised = screenact._from_taskbar(listed.name)
+        except Exception:
+            raised = None
+        if raised is not None and raised.ok:
+            _log(player, f"{get_assistant_name()}: {listed.name} brought to the front.")
+            return _then_screen_agent(outcome.done(
+                "open_app", app=spoken, matched=listed.name,
+                already_running=True, focused=True, verified=True))
     existing = appidentity.running(spoken, include_self=True)
+    if existing and listed is not None:
+        # The system lists a program by this name, so "already running" means
+        # THAT program's process - not any window whose title has the words in
+        # it. Measured: "system settings" found a browser tab titled "system
+        # settings - Search" and brought the browser forward.
+        variants = appidentity.spelling_variants(spoken)
+        existing = [m for m in existing
+                    if any(appidentity._score(q, m.name, []) > 0 for q in variants)]
     if existing:
         best = existing[0]
         # ALREADY RUNNING IS NOT ALREADY DONE.
@@ -342,18 +418,33 @@ def open_app(parameters=None, response=None, player=None,
         # running Store app, and that is the path that ends up serving them.
         for candidate in existing[:8]:
             if appidentity.focus(candidate):
-                _log(player, f"JARVIS: {candidate.label} brought to the front.")
-                return outcome.done(
+                _log(player, f"{get_assistant_name()}: {candidate.label} brought to the front.")
+                return _then_screen_agent(outcome.done(
                     "open_app", app=spoken, matched=candidate.label,
                     already_running=True, focused=True, verified=True,
-                )
+                ))
         print(f"[open_app] {best.label} is running but no window could be "
               f"raised — launching it instead, which is what brings back an "
               f"app that is only in the tray.")
 
     launcher_name = appidentity.launcher_name(spoken)
+    if not _startable(launcher_name) and not _startable(spoken):
+        # Said now, not twelve seconds later: the caller (a person, or the
+        # screen agent deciding its next step) can choose a listed program
+        # or another way at once.
+        near = installed_apps.closest(spoken)
+        return outcome.failed(
+            "open_app", f"no program called {spoken!r} is installed here"
+            + (f"; the closest names the system lists: {', '.join(near)}" if near else "")
+            # Measured: asked for "Not Defteri" (Notepad's Turkish name) on an
+            # English Windows, the model opened OneNote from this list and
+            # said it had opened Notepad (2026-10-14).
+            + ". Never open a different program instead. If the user named it in "
+              "their own language, try once more with the name the program has "
+              "on this system (usually its English name); otherwise tell the user",
+            app=spoken)
     before = appidentity.snapshot()
-    _log(player, f"JARVIS: Opening {spoken}…")
+    _log(player, f"{get_assistant_name()}: Opening {spoken}…")
 
     threading.Thread(
         target=_launch_and_verify,
@@ -365,16 +456,63 @@ def open_app(parameters=None, response=None, player=None,
     # an invitation to repeat it verbatim — whatsapp_call.py has the receipt:
     # a request made in Turkish came back in English, padded with an offer
     # nobody had made. The model writes the sentence, in the user's language.
-    return outcome.started("open_app", app=spoken)
+    return _then_screen_agent(outcome.started("open_app", app=spoken))
+
+
+def _startable(name: str) -> bool:
+    """Can this name be started at all: on the PATH, a URI scheme, in the
+    system's list of programs - or no list could be read (then the desktop's
+    search is tried, as before)."""
+    if not name:
+        return False
+    if shutil.which(name):
+        return True
+    scheme, _, rest = name.partition(":")
+    if re.fullmatch(r"[A-Za-z][A-Za-z0-9+.\-]+", scheme or "") and (rest or name.endswith(":")):
+        return True
+    if _SYSTEM == "Linux" and name in ("x-terminal-emulator", "gnome-terminal", "terminal"):
+        return True
+    if _SYSTEM == "Darwin":
+        return True                    # `open -a` knows names the folders do not show
+    return not installed_apps.catalog() or installed_apps.find(name) is not None
+
+
+def _then_screen_agent(result: str) -> str:
+    """In the product, what comes after an open. "Open Blender and add a
+    cylinder" went here, Blender opened, and the turn ended with nothing added
+    (beta 2026-10-12); the work inside a program is the screen agent's."""
+    try:
+        from core import edition
+        if not edition.is_product():
+            return result
+    except Exception:
+        return result
+    return (f"{result} -- If the user asked only to open it, say it is opening. If they "
+            f"asked for ANYTHING more in it (add, make, change, find, show how...), call "
+            f"screen_agent NOW, in this same turn, with the whole task: it waits for the "
+            f"program, looks at the screen and keeps going until the task is done.")
 
 
 # ── Tool declaration (auto-discovered by core/action_loader.py) ──────────────
 TOOL = {
     "name": "open_app",
+    # The long description carries the launch-reporting protocol as well;
+    # that rule now lives once in prompt.txt [EXECUTION], so this keeps only
+    # what decides BETWEEN tools — which is the browser trap, measured to
+    # produce a second Chrome profile and a "Who's using Chrome?" picker.
+    "brief": ("Opens an application on this computer — the app itself, nothing "
+              "inside it. A web page or anything in the browser is browser_control "
+              "alone; opening the browser here first launches it twice. To CLOSE "
+              "an app use computer_control with action='close_app'."),
     "description": (
-        "Opens an application on this computer. Use whenever the user asks to "
-        "open, launch or start any app or program. Put the application's name "
-        "in 'app_name' exactly as the user said it. "
+        "Opens an application on this computer — and only that. Use it when "
+        "the user wants a program opened and nothing more. When they also want "
+        "something DONE in it after it opens (add a cube in Blender, make a "
+        "playlist, change a setting, show them how to do something there), that "
+        "is NOT this tool: call screen_agent once with the whole request — it "
+        "opens the program itself and then does the rest by looking at the "
+        "screen. Put the application's name in 'app_name' exactly as the user "
+        "said it. "
         "This tool answers immediately and confirms the launch in the "
         "background: on status=started say only that it is opening, never that "
         "it is open. If it does not appear, you will be told separately - "
@@ -400,8 +538,11 @@ TOOL = {
                     "Expand abbreviations and nicknames before passing them: "
                     "'wp' or 'whats' is 'WhatsApp', 'ig' is 'Instagram', 'vs "
                     "code' is 'Visual Studio Code'. A two-letter fragment "
-                    "matches the wrong program - 'wp' finds WPS Office. Any "
-                    "application on the machine works; there is no fixed list."
+                    "matches the wrong program - 'wp' finds WPS Office. A name "
+                    "said in the user's language is the program's own name on "
+                    "this system - usually its English name - not a translation "
+                    "of it. Any application on the machine works; there is no "
+                    "fixed list."
                 ),
             }
         },

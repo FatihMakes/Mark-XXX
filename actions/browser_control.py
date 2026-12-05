@@ -1197,6 +1197,22 @@ def browser_control(
         _log(player, result)
         return result
 
+    if action in ("close", "close_all") and not _registry.has(browser if action == "close" else None):
+        # "Close my browser windows" reached this tool, which only ever closes
+        # windows it opened itself - and there are none. Answering "All
+        # browsers closed: none" left the user's browser open and the model
+        # believing it was done (bench 2026-11-03, half the runs). Said
+        # plainly, with the call that does it: the model makes it next.
+        name = browser or _registry._active_browser or _detect_default_browser()
+        result = outcome.failed(
+            "browser_control",
+            "this tool closes only windows it opened itself, and it has none open. "
+            f"To close the user's own browser, call computer_control with "
+            f"action='close_app' and app_name='{name}' now",
+            browser=name)
+        _log(player, result)
+        return result
+
     if action == "close_all":
         result = _registry.close_all()
         _log(player, result)
@@ -1326,6 +1342,12 @@ TOOL = {
         "address, search, click, type, scroll, read the page, manage tabs, go "
         "back and forward. Anything happening on a website is this tool - it "
         "reads the page itself, which nothing else in the assistant can do. "
+        "NOT FOR PLAYING A VIDEO OR SONG - on YouTube too, and in Chrome or any "
+        "browser: that is video_player (where='browser' for the user's own "
+        "browser); it finds the video itself instead of leaving a page of "
+        "results. 'close' and 'close_all' close only windows THIS tool opened; "
+        "to close the user's own browser or its windows, use computer_control "
+        "action='close_app'. "
         "THIS TOOL OPENS THE BROWSER ITSELF. Never call open_app for the "
         "browser first - doing both launches it twice, the second copy on a "
         "different profile with none of the user's sign-ins. 'Open Chrome and "

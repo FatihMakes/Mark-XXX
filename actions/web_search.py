@@ -165,6 +165,43 @@ def _ddg_news(query: str, max_results: int = 8) -> list[dict]:
     return results
 
 
+def _ddg_images(query: str, max_results: int = 12) -> list[dict]:
+    DDGS = _get_ddgs()
+    out = []
+    try:
+        with DDGS() as ddgs:
+            for r in ddgs.images(query, max_results=max_results):
+                if r.get("image"):
+                    out.append({"title": r.get("title", ""), "snippet": "",
+                                "url": r.get("url", ""), "source": r.get("source", ""),
+                                "image": r.get("image", "")})
+    except Exception as e:
+        print(f"[WebSearch] ⚠️ DDG images() failed: {e}")
+    return out
+
+
+# ── Results as data, for plugins ──────────────────────────────────────────────
+# The same names and shapes as Torvis's web_search, so a plugin written for
+# both (Build guide, Shopping assistant, the Holo Desk's news) gets rows here
+# too: [{title, snippet, url, source}]. From DuckDuckGo; `region` / `language`
+# are accepted and not needed by it.
+
+def search_results(query: str, max_results: int = 6, region: str = "") -> list[dict]:
+    """[{title, snippet, url, source}] for a web search."""
+    return _ddg_search(query, max_results=max_results)
+
+
+def news_results(query: str, max_results: int = 8, region: str = "", language: str = "") -> list[dict]:
+    """[{title, snippet, url, source}] of news articles (a web search when
+    there is no news for it)."""
+    return _ddg_news(query, max_results=max_results)
+
+
+def image_results(query: str, max_results: int = 12) -> list[dict]:
+    """[{title, url, source, image}] — `image` is the picture's own address."""
+    return _ddg_images(query, max_results=max_results)
+
+
 def _format_ddg(query: str, results: list[dict]) -> str:
     if not results:
         return f"No results found for: {query}"
@@ -402,7 +439,7 @@ def web_search(
 # ── Tool declaration (auto-discovered by core/action_loader.py) ──────────────
 TOOL = {
     "name": "web_search",
-    "description": "Searches the web. Use for ANY question about current facts, events, prices, or topics — always prefer this over guessing. Modes: 'search' (default), 'news' (latest headlines on a topic), 'research' (deep comprehensive answer), 'price' (product cost lookup), 'compare' (side-by-side comparison of items).",
+    "description": "Searches the web. Use for anything that changes or that you are not sure of — news, events, results, prices, schedules, anything recent — always prefer this over guessing. Not for settled general knowledge you are sure of (a country's capital, a definition, history, arithmetic, a translation): answer that directly. Modes: 'search' (default), 'news' (latest headlines on a topic), 'research' (deep comprehensive answer), 'price' (product cost lookup), 'compare' (side-by-side comparison of items).",
     "parameters": {
         "type": "OBJECT",
         "properties": {

@@ -2931,3 +2931,12 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
+
+# ── Weather for plugins (MET Norway) ──────────────────────────────────────────
+# Plugins written for Torvis ask core.cloud for these; they live in
+# core/weather_met.py. weather_today above stays Jarvis's own.
+from core.weather_met import (  # noqa: E402,F401
+    GEOCODER, MET_FORECAST, WEATHER_CREDIT, _forecast, forecast_days,
+    geocoder_base, place_of, place_zone, weather_ua,
+)
