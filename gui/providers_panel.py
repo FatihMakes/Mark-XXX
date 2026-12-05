@@ -1180,3 +1180,6 @@ class ProvidersOverlay(_HudOverlay):
         return json.dumps([mode, pipe, used], sort_keys=True, default=str)
 
 
+# Mark 58: the HUD frame, as on every other pop-up (gui/overlays._framed).
+from gui.overlays import _framed  # noqa: E402
+_framed(ProvidersOverlay)

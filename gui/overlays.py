@@ -40,7 +40,7 @@ from gui.theme import (
     qcol,
 )
 
-from gui.style import hud_font
+from gui.style import hud_font, scroll_css
 
 
 class SetupOverlay(QWidget):
@@ -53,7 +53,7 @@ class SetupOverlay(QWidget):
             SetupOverlay {{
                 background: rgba(0, 6, 10, 245);
                 border: 1px solid {C.BORDER_B};
-                border-radius: 6px;
+                border-radius: 0px;
             }}
         """)
 
@@ -296,7 +296,7 @@ class CustomizeOverlay(QWidget):
             CustomizeOverlay {{
                 background: rgba(0, 6, 10, 245);
                 border: 1px solid {C.BORDER_B};
-                border-radius: 6px;
+                border-radius: 0px;
             }}
         """)
         lay = QVBoxLayout(self)
@@ -512,7 +512,7 @@ class PluginManagerOverlay(QWidget):
             PluginManagerOverlay {{
                 background: rgba(0, 6, 10, 245);
                 border: 1px solid {C.BORDER_B};
-                border-radius: 6px;
+                border-radius: 0px;
             }}
         """)
         self.setFixedWidth(self._OW)
@@ -535,8 +535,26 @@ class PluginManagerOverlay(QWidget):
             empty.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent;")
             lay.addWidget(empty)
 
+        # The rows scroll: thirty plugins must not make the panel taller than
+        # the window (the window fits the panel to itself - _fit_popup).
+        rows = QWidget()
+        rows.setStyleSheet("background: transparent;")
+        rl = QVBoxLayout(rows)
+        rl.setContentsMargins(0, 0, 8, 0)
+        rl.setSpacing(6)
         for p in plugins:
-            lay.addLayout(self._build_row(p))
+            rl.addLayout(self._build_row(p))
+        rl.addStretch()
+        sc = QScrollArea()
+        sc.setWidget(rows)
+        sc.setWidgetResizable(True)
+        sc.setFrameShape(QFrame.Shape.NoFrame)
+        sc.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        sc.setStyleSheet("QScrollArea { background: transparent; border: none; }" + scroll_css())
+        sc.viewport().setStyleSheet("background: transparent;")
+        sc.setMinimumHeight(min(len(plugins), 4) * 30)
+        self._rows_h = len(plugins) * 30
+        lay.addWidget(sc, 1)
 
         lay.addSpacing(4)
         close_btn = QPushButton("CLOSE")
@@ -554,6 +572,10 @@ class PluginManagerOverlay(QWidget):
         lay.addWidget(close_btn)
         self.adjustSize()
 
+    def sizeHint(self):
+        from PyQt6.QtCore import QSize
+        return QSize(self._OW, 16 + 40 + getattr(self, "_rows_h", 30) + 50 + 16)
+
     def _build_row(self, p: dict) -> QHBoxLayout:
         row = QHBoxLayout(); row.setSpacing(6)
 
@@ -568,7 +590,17 @@ class PluginManagerOverlay(QWidget):
         btn = QPushButton()
         btn.setFixedSize(72, 24)
         btn.setFont(hud_font(7, QFont.Weight.Bold))
-        if not p["valid"]:
+        if p.get("builtin"):
+            btn.setText("BUILT IN")
+            btn.setEnabled(False)
+            lbl.setText(p["name"])
+            btn.setStyleSheet(f"""
+                QPushButton {{
+                    background: transparent; color: {C.PRI};
+                    border: 1px solid {C.BORDER_A}; border-radius: 3px;
+                }}
+            """)
+        elif not p["valid"]:
             btn.setText("BROKEN")
             btn.setEnabled(False)
             btn.setStyleSheet(f"""
@@ -653,7 +685,7 @@ class ConfirmBanner(_HudOverlay):
             ConfirmBanner {{
                 background: rgba(14, 3, 0, 250);
                 border: 1px solid {C.ACC};
-                border-radius: 6px;
+                border-radius: 0px;
             }}
         """)
         self.setFixedWidth(self._OW)
@@ -751,7 +783,7 @@ class AudioDeviceOverlay(_HudOverlay):
             AudioDeviceOverlay {{
                 background: rgba(0, 6, 10, 245);
                 border: 1px solid {C.BORDER_B};
-                border-radius: 6px;
+                border-radius: 0px;
             }}
         """)
         self.setFixedWidth(self._OW)
@@ -1090,7 +1122,7 @@ class MemoryOverlay(_HudOverlay):
             MemoryOverlay {{
                 background: rgba(0, 6, 10, 246);
                 border: 1px solid {C.BORDER_B};
-                border-radius: 6px;
+                border-radius: 0px;
             }}
         """)
         self.setFixedWidth(self._OW)
@@ -1311,7 +1343,7 @@ class ClipboardPanel(QWidget):
             ClipboardPanel {{
                 background: rgba(0, 8, 14, 248);
                 border: 1px solid {C.BORDER_B};
-                border-radius: 6px;
+                border-radius: 0px;
             }}
         """)
         self.setFixedWidth(self._W)
@@ -1405,7 +1437,7 @@ class PluginSettingsOverlay(QWidget):
             PluginSettingsOverlay {{
                 background: rgba(0, 6, 10, 245);
                 border: 1px solid {C.BORDER_B};
-                border-radius: 6px;
+                border-radius: 0px;
             }}
         """)
         self._sections = sections or []
@@ -1903,3 +1935,25 @@ class RemoteKeyOverlay(QWidget):
         self.closed.emit()
 
 
+# ── Mark 58: every pop-up wears the HUD frame (gui/widgets.FrameDecor) ───────
+from gui.widgets import FrameDecor as _FrameDecor  # noqa: E402
+
+
+def _framed(cls):
+    """Give every new instance of `cls` the HUD frame, after its own setup."""
+    original = cls.__init__
+
+    def __init__(self, *args, **kwargs):
+        original(self, *args, **kwargs)
+        try:
+            _FrameDecor(self)
+        except Exception as e:                         # cosmetic: never fatal
+            print(f"[HUD] frame not added to {cls.__name__}: {e}")
+    __init__.__wrapped__ = original
+    cls.__init__ = __init__
+    return cls
+
+
+for _cls in (SetupOverlay, CustomizeOverlay, PluginManagerOverlay, ConfirmBanner,
+             AudioDeviceOverlay, MemoryOverlay, PluginSettingsOverlay, RemoteKeyOverlay):
+    _framed(_cls)

@@ -85,7 +85,7 @@ def _read_full_config() -> dict:
 
 # Single source of truth for the release name — the window title, the header
 # badge and the readme must never disagree again.
-APP_VERSION  = "MARK LVII"
+APP_VERSION  = "MARK LVIII"
 APP_PROTOCOL = APP_VERSION.split()[-1]
 
 _DEFAULT_W, _DEFAULT_H = 980, 700
@@ -108,6 +108,10 @@ class C:
     PRI_GHO   = "#001f2e"
     ACC       = "#ff6b00"
     ACC2      = "#ffcc00"
+    # Mark 58 Deck: what needs attention (a value running high, the voice while
+    # it speaks). Not linked to the accent the user picks, on purpose: amber
+    # has to stay amber against any cyan, green or violet.
+    AMB       = "#ffb547"
     GREEN     = "#00ff88"
     GREEN_D   = "#00aa55"
     RED       = "#ff3355"

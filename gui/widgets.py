@@ -17,6 +17,7 @@ from pathlib import Path
 import psutil
 
 from PyQt6.QtCore import (
+    QEvent,
     QEasingCurve, QLineF, QMimeData, QObject, QParallelAnimationGroup, QPointF,
     QPoint, QPropertyAnimation, QRect, QRectF, QSize, QSizeF, Qt, QTimer,
     QUrl, pyqtSignal,
@@ -27,7 +28,7 @@ from PyQt6.QtGui import (
     QPen, QPixmap, QRadialGradient, QShortcut,
 )
 from PyQt6.QtWidgets import (
-    QApplication, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
+    QApplication, QComboBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
     QMainWindow, QMenu, QPushButton, QScrollArea, QSizePolicy, QSplitter,
     QGraphicsScene, QGraphicsView, QGraphicsPixmapItem,
     QStackedWidget, QTextEdit, QVBoxLayout, QWidget, QProgressBar, QSlider,
@@ -572,10 +573,15 @@ class HoloPanel(QWidget):
 
     HEADER = 30
 
-    def __init__(self, title: str = "", code: str = "", parent=None, pad: int = 10):
+    def __init__(self, title: str = "", code: str = "", parent=None, pad: int = 10,
+                 lean: str = ""):
         super().__init__(parent)
         self._title, self._code = str(title or ""), str(code or "")
+        self._lean = ""          # accepted for older callers; panels are square
         self._header_widgets: list[QWidget] = []
+        self._side, self._index = "", 0
+        self._reveal, self._flash, self._hover = 1.0, 0.0, False
+        self._mask = None
         self.body = QVBoxLayout(self)
         top = self.HEADER + 5 if title else pad
         self.body.setContentsMargins(pad + 2, top, pad + 2, pad + 2)
@@ -586,7 +592,10 @@ class HoloPanel(QWidget):
         self.update()
 
     def set_code(self, text: str) -> None:
-        self._code = str(text or "")
+        text = str(text or "")
+        if text != self._code and self._code:
+            self._flash_code()
+        self._code = text
         self.update()
 
     def add_header_widget(self, w: QWidget) -> None:
@@ -598,6 +607,8 @@ class HoloPanel(QWidget):
     def resizeEvent(self, e):
         super().resizeEvent(e)
         self._place_header()
+        if self._mask is not None:
+            self._mask.setGeometry(self.rect())
 
     def _header_right(self) -> float:
         x = self.width() - 14
@@ -616,48 +627,300 @@ class HoloPanel(QWidget):
             x -= 6
 
     def paintEvent(self, _):
+        """Mark 58: dark glass with a faint scanline texture, a hairline frame
+        and bright L-shaped brackets on the four corners - the panel reads as a
+        projected display, not a box. The header: a lit marker, the title, the
+        code in amber, and a segmented line under them that is brightest where
+        the title starts."""
         p = QPainter(self)
         if not p.isActive():
             return
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         W, H = self.width(), self.height()
-        cut = 11
+        from gui.look import LOOK
+        if LOOK.hud:
+            self._paint_hud(p, W, H)
+            p.end()
+            return
+        r = QRectF(0.5, 0.5, W - 1, H - 1)
+
         g = QLinearGradient(0, 0, 0, H)
-        g.setColorAt(0.0, blend(C.PRI, 0.085))
-        g.setColorAt(0.18, blend(C.PRI, 0.045))
-        g.setColorAt(1.0, blend(C.PRI, 0.025))
-        p.setBrush(QBrush(g))
-        p.setPen(QPen(blend(C.PRI, 0.24), 1))
-        p.drawPolygon(chamfer(QRectF(0.5, 0.5, W - 1, H - 1), cut))
-        # lit edges: the two chamfers and a short run along from each
-        p.setPen(QPen(blend(C.PRI, 0.85), 1.6))
-        p.drawLine(QLineF(0.5, cut + 0.5, cut + 0.5, 0.5))
-        p.drawLine(QLineF(cut + 0.5, 0.5, cut + 44, 0.5))
-        p.drawLine(QLineF(W - 0.5, H - cut - 0.5, W - cut - 0.5, H - 0.5))
-        p.drawLine(QLineF(W - cut - 0.5, H - 0.5, W - cut - 34, H - 0.5))
+        g.setColorAt(0.0, blend(C.PRI, 0.075))
+        g.setColorAt(0.35, blend(C.PRI, 0.035))
+        g.setColorAt(1.0, blend(C.PRI, 0.018))
+        p.fillRect(r, QBrush(g))
+        # scanlines: one faint line every 3 px
+        p.setPen(QPen(with_alpha(C.PRI, 0.035), 1))
+        y = 2.0
+        while y < H:
+            p.drawLine(QLineF(1, y, W - 1, y))
+            y += 3.0
+        # the hairline frame
+        p.setPen(QPen(with_alpha(C.PRI, 0.22), 1))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawRect(r)
+        # corner brackets
+        k = min(16.0, W / 5, H / 5)
+        p.setPen(QPen(qcol(C.PRI), 2))
+        for (x, y, dx, dy) in ((1, 1, 1, 1), (W - 1, 1, -1, 1), (1, H - 1, 1, -1), (W - 1, H - 1, -1, -1)):
+            p.drawLine(QLineF(x, y, x + dx * k, y))
+            p.drawLine(QLineF(x, y, x, y + dy * k))
         if self._title:
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QBrush(qcol(C.ACC)))
-            p.drawRect(QRectF(12, 11, 3, 10))
+            p.setBrush(QBrush(qcol(C.PRI)))
+            p.drawPolygon(QPolygonF([QPointF(12, 11), QPointF(17, 16), QPointF(12, 21)]))
             right = self._header_right()
             code_w = 0.0
             if self._code:
                 p.setFont(px_font(10, mono=True))
                 code_w = p.fontMetrics().horizontalAdvance(self._code) + 8
-                p.setPen(QPen(blend(C.PRI, 0.5)))
+                p.setPen(QPen(qcol(C.AMB)))
                 p.drawText(QRectF(right - code_w, 6, code_w, 20),
                            Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, self._code)
-            p.setFont(px_font(11, QFont.Weight.DemiBold, spacing=1.8))
+            p.setFont(px_font(11, QFont.Weight.DemiBold, spacing=2.2))
             p.setPen(QPen(qcol(C.PRI)))
             room = max(10.0, right - code_w - 26)
-            p.drawText(QRectF(21, 6, room, 20), Qt.AlignmentFlag.AlignVCenter,
+            p.drawText(QRectF(23, 6, room, 20), Qt.AlignmentFlag.AlignVCenter,
                        p.fontMetrics().elidedText(self._title, Qt.TextElideMode.ElideRight, int(room)))
-            lg = QLinearGradient(12, 0, W - 12, 0)
-            lg.setColorAt(0.0, with_alpha(C.PRI, 0.55))
-            lg.setColorAt(0.6, with_alpha(C.PRI, 0.12))
-            lg.setColorAt(1.0, with_alpha(C.PRI, 0.0))
-            p.setPen(QPen(QBrush(lg), 1))
-            p.drawLine(QLineF(12, self.HEADER, W - 12, self.HEADER))
+            # the segmented line under the header
+            yh = float(self.HEADER)
+            x, i = 12.0, 0
+            while x < W - 12:
+                seg = 10.0 if i % 4 else 22.0
+                bright = max(0.10, 0.75 - i * 0.05)
+                p.setPen(QPen(with_alpha(C.PRI, bright), 1.4 if i == 0 else 1.0))
+                p.drawLine(QLineF(x, yh, min(W - 12, x + seg), yh))
+                x += seg + 4
+                i += 1
+        p.end()
+
+    # ── Mark 58 HUD modules ─────────────────────────────────────────────────
+    def set_side(self, side: str, index: int = 0) -> None:
+        """Where the panel stands ("left" / "right"), and its number in the
+        header. A panel without a side floats (drawers)."""
+        self._side, self._index = side, int(index)
+        self.update()
+
+    def node_point(self) -> QPointF:
+        """Where the line from the core meets this panel, in its own space."""
+        x = self.width() - 4 if self._side != "right" else 4
+        return QPointF(x, self.HEADER)
+
+    def start_reveal(self, delay_ms: int = 0) -> None:
+        """The start-up build: the frame draws itself, the title types in and
+        the contents wipe in from the top."""
+        from gui.look import LOOK
+        if not (LOOK.hud and LOOK.get("boot", True) and LOOK.motion > 0):
+            return
+        from PyQt6.QtCore import QVariantAnimation, QEasingCurve as _E
+        self._reveal = 0.0
+        if self._mask is None:
+            self._mask = _RevealMask(self)
+        self._mask.setGeometry(self.rect())
+        self._mask.show()
+        self._mask.raise_()
+        a = QVariantAnimation(self)
+        a.setStartValue(0.0)
+        a.setEndValue(1.0)
+        a.setDuration(700)
+        a.setEasingCurve(_E.Type.OutCubic)
+        a.valueChanged.connect(self._on_reveal)
+        self._reveal_anim = a
+        self.update()
+        QTimer.singleShot(max(0, int(delay_ms)), a.start)
+
+    def _on_reveal(self, v) -> None:
+        self._reveal = float(v)
+        if self._mask is not None:
+            if self._reveal >= 0.999:
+                self._mask.hide()
+            else:
+                self._mask.update()
+        self.update()
+
+    def _flash_code(self) -> None:
+        from gui.look import LOOK
+        if not LOOK.hud or LOOK.motion <= 0 or self._reveal < 1.0:
+            return
+        from PyQt6.QtCore import QVariantAnimation
+        a = QVariantAnimation(self)
+        a.setStartValue(0.0)
+        a.setEndValue(1.0)
+        a.setDuration(650)
+
+        def step(v):
+            self._flash = float(v)
+            self.update()
+        a.valueChanged.connect(step)
+        a.finished.connect(lambda: setattr(self, "_flash", 0.0))
+        self._flash_anim = a
+        a.start()
+
+    def enterEvent(self, e):
+        super().enterEvent(e)
+        self._hover = True
+        self.update()
+
+    def leaveEvent(self, e):
+        super().leaveEvent(e)
+        self._hover = False
+        self.update()
+
+    def _paint_hud(self, p: QPainter, W: int, H: int) -> None:
+        from gui.look import LOOK
+        right = self._side == "right"
+        floating = not self._side
+        o = float(W) if right else 0.0            # the outer edge
+        s = -1.0 if right else 1.0                # pointing inward
+        rv = max(0.0, min(1.0, self._reveal))
+        hv = 1.35 if self._hover else 1.0
+        ga = LOOK.glass
+        hdr = float(self.HEADER)
+
+        def X(d):                                  # a distance from the outer edge
+            return o + s * d
+
+        # glass: dark enough to read on, brightest at the outer edge
+        if floating:
+            p.fillRect(QRectF(0, 0, W, H), with_alpha(C.BG, 0.95))
+            p.setPen(QPen(with_alpha(C.PRI, 0.25), 1))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawRect(QRectF(0.5, 0.5, W - 1, H - 1))
+        else:
+            p.fillRect(QRectF(0, 0, W, H), with_alpha(C.BG, min(0.92, 0.42 * ga) * rv))
+        lg = QLinearGradient(o, 0, W - o, 0)
+        lg.setColorAt(0.0, with_alpha(C.PRI, min(0.22, 0.075 * ga) * rv))
+        lg.setColorAt(1.0, with_alpha(C.PRI, min(0.08, 0.012 * ga) * rv))
+        p.fillRect(QRectF(0, 0, W, H), QBrush(lg))
+        if LOOK.get("scanlines", True):
+            p.setPen(QPen(with_alpha(C.PRI, 0.028), 1))
+            y = hdr + 3
+            while y < H * rv:
+                p.drawLine(QLineF(1, y, W - 1, y))
+                y += 3.0
+
+        # header: a numbered tab at the outer edge, the title, the code
+        if self._title:
+            if self._index:
+                tab = QPolygonF([QPointF(X(0), 7), QPointF(X(30), 7), QPointF(X(36), 23), QPointF(X(0), 23)])
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(QBrush(with_alpha(C.PRI, 0.9 * rv)))
+                p.drawPolygon(tab)
+                p.setFont(px_font(9, QFont.Weight.Bold, mono=True))
+                p.setPen(QPen(qcol(C.BG)))
+                p.drawText(QRectF(min(X(2), X(28)), 7, 26, 16), Qt.AlignmentFlag.AlignCenter,
+                           f"{self._index:02d}")
+            else:
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(QBrush(qcol(C.PRI)))
+                p.drawPolygon(QPolygonF([QPointF(X(12), 10), QPointF(X(19), 15), QPointF(X(12), 20)]))
+            title = self._title[:max(0, int(round(len(self._title) * min(1.0, rv * 1.6))))]
+            code_w = 0.0
+            p.setFont(px_font(10, mono=True))
+            fm_code = p.fontMetrics()
+            if self._code and rv > 0.6:
+                code_w = fm_code.horizontalAdvance(self._code) + 6
+            p.setFont(px_font(11, QFont.Weight.DemiBold, spacing=2.6))
+            fm = p.fontMetrics()
+            if right:
+                room = max(10.0, W - 46 - code_w - 16)
+                p.setPen(QPen(qcol(C.WHITE)))
+                p.drawText(QRectF(W - 46 - room, 5, room, 20),
+                           Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight,
+                           fm.elidedText(title, Qt.TextElideMode.ElideRight, int(room)))
+                if code_w:
+                    p.setFont(px_font(10, mono=True))
+                    p.setPen(QPen(qcol(C.AMB)))
+                    p.drawText(QRectF(12, 5, code_w, 20), Qt.AlignmentFlag.AlignVCenter, self._code)
+            else:
+                hr = self._header_right()
+                tx = 44 if self._index else 26
+                room = max(10.0, hr - code_w - tx - 2)
+                p.setPen(QPen(qcol(C.WHITE)))
+                p.drawText(QRectF(tx, 5, room, 20), Qt.AlignmentFlag.AlignVCenter,
+                           fm.elidedText(title, Qt.TextElideMode.ElideRight, int(room)))
+                if code_w:
+                    p.setFont(px_font(10, mono=True))
+                    p.setPen(QPen(qcol(C.AMB)))
+                    p.drawText(QRectF(hr - code_w, 5, code_w, 20),
+                               Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, self._code)
+
+            # the header line, drawn outward-in, ending at the node
+            end = (W - 4) * rv
+            hl = QLinearGradient(o, 0, W - o, 0)
+            hl.setColorAt(0.0, with_alpha(C.PRI, min(1.0, 0.85 * hv)))
+            hl.setColorAt(0.55, with_alpha(C.PRI, 0.30 * hv))
+            hl.setColorAt(1.0, with_alpha(C.PRI, 0.55 * hv))
+            p.setPen(QPen(QBrush(hl), 1.2))
+            p.drawLine(QLineF(X(0), hdr, X(end), hdr))
+            if rv >= 1.0 and not floating:
+                n = self.node_point()
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(QBrush(qcol(C.PRI)))
+                p.drawEllipse(n, 2.8, 2.8)
+                p.setPen(QPen(with_alpha(C.PRI, 0.5), 1))
+                p.drawLine(QLineF(n.x(), hdr + 4, n.x(), hdr + 12))
+            if self._flash > 0:
+                fx = X(W * self._flash)
+                fg = QLinearGradient(fx - s * 70, 0, fx, 0)
+                fg.setColorAt(0.0, with_alpha(C.WHITE, 0.0))
+                fg.setColorAt(1.0, with_alpha(C.WHITE, 0.9 * (1 - self._flash)))
+                p.setPen(QPen(QBrush(fg), 2))
+                p.drawLine(QLineF(fx - s * 70, hdr, fx, hdr))
+
+        # the outer edge: a ruler with lit ends
+        top, bot = hdr + 6 if self._title else 6.0, H - 6.0
+        bot_r = top + (bot - top) * rv
+        ex = X(1)
+        p.setPen(QPen(with_alpha(C.PRI, 0.28 * hv), 1))
+        p.drawLine(QLineF(ex, top, ex, bot_r))
+        p.setPen(QPen(with_alpha(C.PRI, 0.22), 1))
+        y, i = top + 8, 0
+        while y < bot_r - 8:
+            p.drawLine(QLineF(ex, y, X(4 if i % 4 else 7), y))
+            y += 8
+            i += 1
+        p.setPen(QPen(with_alpha(C.PRI, min(1.0, 0.9 * hv)), 2.4))
+        p.drawLine(QLineF(ex, top, ex, min(bot_r, top + 22)))
+        if rv >= 1.0:
+            p.drawLine(QLineF(ex, bot - 22, ex, bot))
+            # the foot: a short rule with three blocks, and the inner bracket
+            p.setPen(QPen(with_alpha(C.PRI, 0.45), 1))
+            p.drawLine(QLineF(X(0), H - 1.5, X(W * 0.36), H - 1.5))
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QBrush(with_alpha(C.PRI, 0.75)))
+            for k in range(3):
+                p.drawRect(QRectF(min(X(W * 0.36 + 5 + k * 6), X(W * 0.36 + 8 + k * 6)), H - 3, 3, 3))
+            p.setPen(QPen(with_alpha(C.PRI, 0.5), 1.2))
+            ix = W - o - s * 1
+            p.drawLine(QLineF(ix, H - 1, ix, H - 13))
+            p.drawLine(QLineF(ix, H - 1, ix - s * 13, H - 1))
+
+
+
+class _RevealMask(QWidget):
+    """Covers a panel's contents during its start-up build and wipes away
+    from the top, a bright scan line at the edge."""
+
+    def __init__(self, panel):
+        super().__init__(panel)
+        self._panel = panel
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        if not p.isActive():
+            return
+        W, H = self.width(), self.height()
+        top = float(self._panel.HEADER) + 2
+        y = top + (H - top) * max(0.0, min(1.0, self._panel._reveal))
+        p.fillRect(QRectF(0, y, W, H - y), qcol(C.BG))
+        g = QLinearGradient(0, y - 18, 0, y)
+        g.setColorAt(0.0, with_alpha(C.PRI, 0.0))
+        g.setColorAt(1.0, with_alpha(C.PRI, 0.22))
+        p.fillRect(QRectF(0, y - 18, W, 18), QBrush(g))
+        p.setPen(QPen(with_alpha(C.WHITE, 0.8), 1.2))
+        p.drawLine(QLineF(0, y, W, y))
         p.end()
 
 
@@ -699,55 +962,49 @@ class RingGauge(QWidget):
         self.update()
 
     def paintEvent(self, _):
+        """Mark 58: a 270° dial of 27 segments, lit up to the value with a
+        glow, an inner hairline ring, the figure in the middle and the name in
+        the open mouth. Amber from 85 %, where a reading wants a look."""
         p = QPainter(self)
         if not p.isActive():
             return
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         W, H = self.width(), self.height()
-        r = min(W - 4, H - 4) / 2
-        cx, cy = W / 2, H / 2
+        r = min(W - 6, H - 6) / 2
+        cx, cy = W / 2, H / 2 - 2
         na = self._text in ("N/A", "--")
-        col = (blend(C.PRI, 0.5) if na else qcol(C.RED) if self._v > 85
-               else qcol(C.ACC) if self._v > 65 else qcol(C.PRI))
-        maj, mnr = [], []
-        for i in range(37):
-            a = math.radians(225 - i * 7.5)
-            ca, sa = math.cos(a), -math.sin(a)
-            if i % 6 == 0:
-                maj.append(QLineF(cx + ca * r * 0.80, cy + sa * r * 0.80, cx + ca * r * 0.98, cy + sa * r * 0.98))
-            else:
-                mnr.append(QLineF(cx + ca * r * 0.90, cy + sa * r * 0.90, cx + ca * r * 0.98, cy + sa * r * 0.98))
-        p.setPen(QPen(blend(C.PRI, 0.40), 1.2))
-        p.drawLines(maj)
-        p.setPen(QPen(blend(C.PRI, 0.16), 1))
-        p.drawLines(mnr)
-        ar = r * 0.70
-        box = QRectF(cx - ar, cy - ar, ar * 2, ar * 2)
-        track = QPen(blend(C.PRI, 0.13), 5)
-        track.setCapStyle(Qt.PenCapStyle.FlatCap)
-        p.setPen(track)
-        p.drawArc(box, 225 * 16, -270 * 16)
-        span = int(-270 * 16 * self._v / 100)
-        if span:
-            glow = QPen(with_alpha(col, 0.22), 11)
+        col = blend(C.PRI, 0.45) if na else (qcol(C.AMB) if self._v >= 85 else qcol(C.PRI))
+        n, start, sweep = 27, 225.0, 270.0
+        step = sweep / n
+        lit = 0 if na else round(n * self._v / 100.0)
+        box = QRectF(cx - r * 0.82, cy - r * 0.82, r * 1.64, r * 1.64)
+        for i in range(n):
+            a0 = start - i * step
+            on = i < lit
+            pen = QPen(col if on else with_alpha(C.PRI, 0.14), max(3.0, r * 0.13))
+            pen.setCapStyle(Qt.PenCapStyle.FlatCap)
+            p.setPen(pen)
+            p.drawArc(box, int((a0 - 1.2) * 16), int(-(step - 2.4) * 16))
+        if lit:
+            glow = QPen(with_alpha(col, 0.18), max(6.0, r * 0.30))
             glow.setCapStyle(Qt.PenCapStyle.FlatCap)
             p.setPen(glow)
-            p.drawArc(box, 225 * 16, span)
-            arc = QPen(col, 5)
-            arc.setCapStyle(Qt.PenCapStyle.FlatCap)
-            p.setPen(arc)
-            p.drawArc(box, 225 * 16, span)
-        p.setPen(QPen(blend(C.PRI, 0.25), 1))
-        ir = r * 0.52
-        p.drawEllipse(QRectF(cx - ir, cy - ir, ir * 2, ir * 2))
-        p.setFont(px_font(max(10, r * 0.30), QFont.Weight.DemiBold, mono=True))
-        p.setPen(QPen(qcol(C.TEXT_DIM) if na else qcol(C.WHITE)))
-        p.drawText(QRectF(cx - r, cy - r * 0.24, r * 2, r * 0.46), Qt.AlignmentFlag.AlignCenter, self._text)
-        p.setFont(px_font(max(8, r * 0.16), QFont.Weight.DemiBold, spacing=1.4))
-        p.setPen(QPen(blend(col, 0.9)))
-        p.drawText(QRectF(cx - r, cy + r * 0.66, r * 2, r * 0.3), Qt.AlignmentFlag.AlignCenter, self._label)
+            p.drawArc(box, int(start * 16), int(-step * lit * 16))
+        # inner hairline and an outer tick at each quarter
+        p.setPen(QPen(with_alpha(C.PRI, 0.30), 1))
+        ir = r * 0.58
+        p.drawEllipse(QPointF(cx, cy), ir, ir)
+        for deg in (225, 135, 45, -45):
+            a = math.radians(deg)
+            p.drawLine(QLineF(cx + math.cos(a) * r * 0.97, cy - math.sin(a) * r * 0.97,
+                              cx + math.cos(a) * r * 1.03, cy - math.sin(a) * r * 1.03))
+        p.setFont(px_font(max(9, int(r * 0.34)), QFont.Weight.DemiBold, mono=True))
+        p.setPen(QPen(qcol(C.WHITE) if not na else blend(C.PRI, 0.5)))
+        p.drawText(QRectF(cx - r, cy - r * 0.32, r * 2, r * 0.64), Qt.AlignmentFlag.AlignCenter, self._text)
+        p.setFont(px_font(8, QFont.Weight.DemiBold, spacing=1.5))
+        p.setPen(QPen(qcol(C.TEXT_MED)))
+        p.drawText(QRectF(0, cy + r * 0.55, W, 14), Qt.AlignmentFlag.AlignCenter, self._label)
         p.end()
-
 
 class Sparkline(QWidget):
     """A scrolling line graph over a faint grid. The scale follows the largest
@@ -887,6 +1144,27 @@ def paint_icon(p: QPainter, kind: str, r: QRectF, col: QColor) -> None:
     elif kind == "close":
         p.drawLine(QLineF(cx - s * 0.5, cy - s * 0.5, cx + s * 0.5, cy + s * 0.5))
         p.drawLine(QLineF(cx + s * 0.5, cy - s * 0.5, cx - s * 0.5, cy + s * 0.5))
+    elif kind == "look":
+        p.drawEllipse(QPointF(cx, cy), s * 0.75, s * 0.75)
+        half = QPainterPath()
+        half.moveTo(cx, cy - s * 0.75)
+        half.arcTo(QRectF(cx - s * 0.75, cy - s * 0.75, s * 1.5, s * 1.5), 90, 180)
+        half.closeSubpath()
+        p.fillPath(half, QBrush(col))
+    elif kind == "plug":
+        p.drawRoundedRect(QRectF(cx - s * 0.5, cy - s * 0.25, s * 1.0, s * 0.6), 2, 2)
+        p.drawLine(QLineF(cx - s * 0.22, cy - s * 0.25, cx - s * 0.22, cy - s * 0.75))
+        p.drawLine(QLineF(cx + s * 0.22, cy - s * 0.25, cx + s * 0.22, cy - s * 0.75))
+        p.drawLine(QLineF(cx, cy + s * 0.35, cx, cy + s * 0.85))
+    elif kind == "chip":
+        p.drawRect(QRectF(cx - s * 0.5, cy - s * 0.5, s * 1.0, s * 1.0))
+        p.drawRect(QRectF(cx - s * 0.2, cy - s * 0.2, s * 0.4, s * 0.4))
+        for k in (-0.25, 0.25):
+            for a, b, c2, d in ((cx + k * s, cy - s * 0.5, cx + k * s, cy - s * 0.8),
+                                (cx + k * s, cy + s * 0.5, cx + k * s, cy + s * 0.8),
+                                (cx - s * 0.5, cy + k * s, cx - s * 0.8, cy + k * s),
+                                (cx + s * 0.5, cy + k * s, cx + s * 0.8, cy + k * s)):
+                p.drawLine(QLineF(a, b, c2, d))
     elif kind == "sound":
         p.drawPolygon(QPolygonF([QPointF(cx - s * 0.8, cy - s * 0.3), QPointF(cx - s * 0.4, cy - s * 0.3),
                                  QPointF(cx, cy - s * 0.7), QPointF(cx, cy + s * 0.7),
@@ -1020,9 +1298,20 @@ class StateChip(QWidget):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         W, H = self.width(), self.height()
         col = qcol(getattr(C, self._COLOURS.get(self._state, "PRI")))
-        p.setBrush(QBrush(blend(col, 0.10)))
-        p.setPen(QPen(blend(col, 0.55), 1))
-        p.drawPolygon(chamfer(QRectF(0.5, 0.5, W - 1, H - 1), 9, ("tl", "tr", "br", "bl")))
+        from gui.look import LOOK
+        if LOOK.hud:
+            p.setBrush(QBrush(with_alpha(col, 0.07)))
+            p.setPen(Qt.PenStyle.NoPen)
+            p.drawRect(QRectF(4, 4, W - 8, H - 8))
+            p.setPen(QPen(with_alpha(col, 0.85), 1.4))
+            for x, d in ((1.5, 1), (W - 1.5, -1)):
+                p.drawLine(QLineF(x, 3, x, H - 3))
+                p.drawLine(QLineF(x, 3, x + d * 7, 3))
+                p.drawLine(QLineF(x, H - 3, x + d * 7, H - 3))
+        else:
+            p.setBrush(QBrush(blend(col, 0.10)))
+            p.setPen(QPen(blend(col, 0.55), 1))
+            p.drawPolygon(chamfer(QRectF(0.5, 0.5, W - 1, H - 1), 9, ("tl", "tr", "br", "bl")))
         g = QRadialGradient(22, H / 2, 10)
         g.setColorAt(0, with_alpha(col, 0.9))
         g.setColorAt(1, with_alpha(col, 0.0))
@@ -1047,6 +1336,38 @@ class HeaderBar(QWidget):
         if not p.isActive():
             return
         W, H = self.width(), self.height()
+        from gui.look import LOOK
+        if LOOK.hud:
+            p.setRenderHint(QPainter.RenderHint.Antialiasing)
+            cx = W / 2
+            half = 150.0
+            base = H - 12.0
+            x0, x1 = cx - half, cx + half
+            fill = QPolygonF([QPointF(x0 - 22, 0), QPointF(x1 + 22, 0), QPointF(x1 + 22, base),
+                              QPointF(x1, H - 1.5), QPointF(x0, H - 1.5), QPointF(x0 - 22, base)])
+            fg = QLinearGradient(0, 0, 0, H)
+            fg.setColorAt(0.0, with_alpha(C.PRI, 0.0))
+            fg.setColorAt(1.0, with_alpha(C.PRI, 0.09))
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QBrush(fg))
+            p.drawPolygon(fill)
+            lg = QLinearGradient(0, 0, W, 0)
+            lg.setColorAt(0.0, with_alpha(C.PRI, 0.06))
+            lg.setColorAt(0.5, with_alpha(C.PRI, 0.6))
+            lg.setColorAt(1.0, with_alpha(C.PRI, 0.06))
+            p.setPen(QPen(QBrush(lg), 1))
+            p.drawPolyline(QPolygonF([QPointF(0, base), QPointF(x0 - 22, base), QPointF(x0, H - 1.5),
+                                      QPointF(x1, H - 1.5), QPointF(x1 + 22, base), QPointF(W, base)]))
+            p.setPen(QPen(qcol(C.PRI), 2))
+            p.drawLine(QLineF(x0 + 10, H - 1.5, x0 + 60, H - 1.5))
+            p.drawLine(QLineF(x1 - 60, H - 1.5, x1 - 10, H - 1.5))
+            p.setPen(QPen(with_alpha(C.PRI, 0.35), 1))
+            for side in (-1, 1):
+                for k in range(10):
+                    x = cx + side * (half + 40 + k * 7)
+                    p.drawLine(QLineF(x, base, x, base - (5 if k % 5 == 0 else 2.5)))
+            p.end()
+            return
         g = QLinearGradient(0, 0, 0, H)
         g.setColorAt(0, blend(C.PRI, 0.06))
         g.setColorAt(1, qcol(C.BG))
@@ -1302,4 +1623,113 @@ class TaskRow(QWidget):
         p.setPen(QPen(qcol(C.TEXT_DIM)))
         p.drawText(QRectF(14, 27, W - 14, 16), Qt.AlignmentFlag.AlignVCenter,
                    p.fontMetrics().elidedText(last, Qt.TextElideMode.ElideRight, int(W - 14)))
+        p.end()
+
+
+# ── Mark 58 Deck ──────────────────────────────────────────────────────────────
+
+class AppTiles(QWidget):
+    """The open apps as tiles (Windows: the taskbar's own list, never the
+    assistant's). A click asks for that app: `picked` carries its name."""
+
+    picked = pyqtSignal(str)
+    COLS, MOST = 2, 6
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._grid = QGridLayout(self)
+        self._grid.setContentsMargins(0, 0, 0, 0)
+        self._grid.setSpacing(6)
+        self._tiles: list[QPushButton] = []
+        for i in range(self.MOST):
+            b = QPushButton()
+            b.setFixedHeight(30)
+            b.setCursor(Qt.CursorShape.PointingHandCursor)
+            b.setFont(px_font(9, QFont.Weight.DemiBold, spacing=1.2))
+            b.clicked.connect(lambda _=False, i=i: self._click(i))
+            b.hide()
+            self._grid.addWidget(b, i // self.COLS, i % self.COLS)
+            self._tiles.append(b)
+        self._names: list[str] = []
+        self._empty = QLabel("No other apps are open.")
+        self._empty.setFont(px_font(10))
+        self._empty.setStyleSheet(f"color: {C.TEXT_DIM}; background: transparent;")
+        self._grid.addWidget(self._empty, self.MOST, 0, 1, self.COLS)
+
+    def _click(self, i: int) -> None:
+        if i < len(self._names):
+            self.picked.emit(self._names[i])
+
+    def set_apps(self, apps: list) -> None:
+        """apps: [(name, minimized)], front to back."""
+        apps = list(apps)[:self.MOST]
+        self._names = [a[0] for a in apps]
+        for i, b in enumerate(self._tiles):
+            if i < len(apps):
+                name, minimized = apps[i]
+                # Shortened to what the tile can show, with an ellipsis -
+                # never cut at both ends.
+                room = max(40, (self.width() - self._grid.spacing()) // self.COLS - 18)
+                b.setText(b.fontMetrics().elidedText(name.upper(), Qt.TextElideMode.ElideRight, room))
+                b.setToolTip(f"{name}{' (minimized)' if minimized else ''} - click to bring it to the front")
+                edge = C.TEXT_DIM if minimized else C.BORDER_B
+                b.setStyleSheet(
+                    f"QPushButton {{ color: {C.WHITE if not minimized else C.TEXT_DIM}; "
+                    f"background: {with_alpha(C.PRI, 0.05).name(QColor.NameFormat.HexArgb)}; "
+                    f"border: 1px solid {edge}; padding: 0 6px; }}"
+                    f"QPushButton:hover {{ border-color: {C.PRI}; color: {C.WHITE}; }}")
+                b.show()
+            else:
+                b.hide()
+        self._empty.setVisible(not apps)
+
+
+class FrameDecor(QWidget):
+    """The Mark 58 HUD frame over any pop-up: corner brackets, a lit top edge
+    and faint scanlines, drawn on a transparent layer that follows the pop-up's
+    size and stays on top of its contents. Clicks go straight through, so
+    nothing about the pop-up itself changes - one line gives a panel the look:
+    FrameDecor(panel)."""
+
+    def __init__(self, parent: QWidget):
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        parent.installEventFilter(self)
+        self.setGeometry(parent.rect())
+        self.raise_()
+
+    def eventFilter(self, obj, event):
+        if obj is self.parent() and event.type() in (QEvent.Type.Resize, QEvent.Type.Show,
+                                                     QEvent.Type.ChildAdded, QEvent.Type.LayoutRequest):
+            self.setGeometry(obj.rect())
+            self.raise_()
+        return False
+
+    def paintEvent(self, _):
+        p = QPainter(self)
+        if not p.isActive():
+            return
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        W, H = self.width(), self.height()
+        p.setPen(QPen(with_alpha(C.PRI, 0.030), 1))
+        y = 2.0
+        while y < H:
+            p.drawLine(QLineF(1, y, W - 1, y))
+            y += 3.0
+        p.setPen(QPen(with_alpha(C.PRI, 0.30), 1))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawRect(QRectF(0.5, 0.5, W - 1, H - 1))
+        k = min(22.0, W / 6, H / 6)
+        p.setPen(QPen(qcol(C.PRI), 2.2))
+        for (x, y, dx, dy) in ((1, 1, 1, 1), (W - 1, 1, -1, 1), (1, H - 1, 1, -1), (W - 1, H - 1, -1, -1)):
+            p.drawLine(QLineF(x, y, x + dx * k, y))
+            p.drawLine(QLineF(x, y, x, y + dy * k))
+        top = QLinearGradient(0, 0, W, 0)
+        top.setColorAt(0.0, with_alpha(C.PRI, 0.0))
+        top.setColorAt(0.5, with_alpha(C.PRI, 0.8))
+        top.setColorAt(1.0, with_alpha(C.PRI, 0.0))
+        p.setPen(QPen(QBrush(top), 1.4))
+        p.drawLine(QLineF(W * 0.25, 1.0, W * 0.75, 1.0))
         p.end()

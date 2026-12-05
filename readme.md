@@ -1,4 +1,4 @@
-# ⚙️ MARK LVII (57)
+# ⚙️ MARK LVIII (58)
 ### The Ultimate Cross-Platform Personal AI Assistant — By FatihMakes
 
 > 📺 **[Watch the full setup video on YouTube](https://www.youtube.com/@FatihMakes)**
@@ -9,61 +9,169 @@ A real-time voice AI that can hear, see, speak, and control your computer — on
 
 ## ✨ Overview
 
-Mark LVI let you choose what runs the assistant. **Mark LVII gives it work that
-carries on while you are not watching.**
+Mark LVII gave the assistant work that carries on while you are not watching.
+**Mark LVIII makes it pick the right thing, look the part, and take the plugins
+built for the Academy as they are.**
 
-Say *"research this for ten minutes"* or *"tonight at two, compare these three"*
-and the conversation goes on while a background agent does it — reading sources
-in full, checking every quote it uses against the page it came from, and writing a
-cited report that is announced when it is ready. A crash, a restart or a machine
-switched off costs one step of that work, never the whole of it.
+It **reaches for the right tool**. A bench of 110 real requests in seven languages,
+asked of the real Live model with the app's real prompt, found every place the
+assistant reached for the wrong tool — *"thanks, that's all"* shut it down, a
+greeting was saved as a fact about you, *"close Steam"* went to the game updater.
+Each cause was fixed where it lived: **90 % → 99–100 %**, and still 31 of 31 with
+28 Academy plugins installed beside it.
 
-Everything the assistant used to do unprompted — the opening briefing, the
-check-in after a quiet spell, the news watch, reminders — was four separate
-hand-written schedules. They are now one **routine engine**, and they are yours to
-change by voice: *"move the briefing to 08:30"*, *"every Friday at 17:00 remind me
-to send the report"*, *"don't talk to me unprompted between 23:00 and 07:00"*.
+It **handles windows by name**. *"Minimise Spotify"*, *"put Chrome on the second
+monitor"*, *"snap this to the left"*, *"close everything except the browser"* act on
+that app's own windows — never on the assistant's — and every change is read back
+from the system. *"Open the calculator"* works in any language, because it is
+matched against the programs actually installed.
 
-And the HUD became a command center: glass panels, live gauges, a transcript-style
-log, a three-dimensional reactor core, and one panel that shows every task and
-routine at a glance.
+It **has a new face**. The HUD is one living screen: numbered panels wired to a new
+**Arc Core** centrepiece, a dock of round buttons, one pop-up at a time, and an
+**Appearance** panel where the colour, background, motion, glow and every panel
+are yours to change, live.
 
-**Nothing new is installed.** The task engine, the research pipeline and the
-routines use only what the app already had.
+And it **runs the [Academy](https://whop.com/fatihmakes/products/fatihmakes-academy/)'s
+plugins unchanged** — the same file that runs in Torvis loads here, including **Face Lock**, which keeps the computer locked until it has
+seen you, with your own **PIN** as the way back in.
+
+**Nothing heavy is added.** Three small packages for the Academy plugins (`sgp4`,
+`babel`, `av`); the face and hand models the camera plugins need ship in `models/`.
 
 ---
 
-## 📦 Mark LVI, in short
+## 🆕 What's New in Mark LVIII
 
-Until now this was a Gemini assistant, and only that. If you had no quota left, no
-connection, or a rule that says your microphone does not leave the building, you
-had no assistant. Mark LVI adds a second way to hold the conversation — speech
-recognition, a language model and a voice, assembled from parts you pick in
-⚙ → **ENGINE & PROVIDERS** — and a way to point the assistant's own background
-requests at a different model without touching the voice at all.
+### 🎯 The right tool, measured
 
-The local model can be on your machine (Ollama, LM Studio, llama.cpp, vLLM) or
-somebody else's API (OpenAI, Groq, DeepSeek, Mistral, xAI, OpenRouter, Together).
-Both are the same setting, because all of them speak the same protocol.
+| Model: `gemini-3.1-flash-live-preview` | Right tool |
+|---|---|
+| Mark LVII, as members have it | 80 / 89 (90 %) |
+| Mark LVIII, no plugins | 89 / 89 and 88 / 89 (two runs) |
+| Mark LVIII + 28 Academy plugins | core 88 / 89 · plugin requests 31 / 31 |
 
-**None of it costs anything if you do not use it.** On a default install the
-`providers/` folder is never imported — not at startup, not on a tool call, not
-when the settings drawer opens. Measured: the decision takes **0.16 ms** and
-loads nothing. The folder can be deleted, and deleting it changes nothing.
+The remaining single misses were right in every other run. What was wrong, and
+what it does now:
 
-Everything the assistant already does carries over untouched. A local engine
-inherits the avatar, the lip-sync, the self-echo guard, push-to-talk, the wake
-word, memory, undo, the confirmation gate and every action and plugin — because
-it enters through the same door the Live session always did.
+* **"Thanks, that's all" shut the assistant down** — its description said to on
+  any goodbye. Only an explicit *quit / close / exit* does now.
+* **A question, or a greeting, was saved as a fact about you.** Memory now keeps
+  only what you state about your life.
+* **"Play X on YouTube in Chrome" went to the browser tool.** Playing is the video
+  player's job, and it can now play in your browser (`video_where`) as well as on
+  the HUD.
+* **Closing a program is always `close_app`** — even when a plugin deals with that
+  program. *"Ferme Steam"* used to reach the game updater and would have cancelled
+  its schedule.
+* **"Close the browser" with none of its own windows open answered "closed: none"**
+  while your browser was still open. It says so now and closes the right one.
+* **Settled knowledge is not searched for** — a capital, a definition, a
+  translation — and a short answer is not turned into a background task.
+* **"Set a picture of mountains as my wallpaper"** finds one by image search and
+  sets it, through the same checked download as a wallpaper URL (http(s), 40 MB at
+  most, the bytes must really be an image).
 
-Mark LVI also changes what the assistant is allowed to CLAIM. Every tool that
-drives an application now answers with what it observed rather than with what it
-attempted: `done` means it was checked, `unverified` means the request went out
-and could not be confirmed — and the assistant says exactly that instead of
-rounding it off to "done". Opening an app watches the process table for it.
-Closing one asks the application politely, then checks whether it went.
+### 🪟 Windows by the app's name
 
-It's not just an assistant — it's an extension of your digital life.
+Window actions used to be keyboard chords sent to whichever window had focus —
+which, while you talk to it, was often the assistant itself: *"minimise"* minimised
+JARVIS. The new `window_control` tool:
+
+* **minimise, maximise, restore, snap left / right, focus, move to another
+  monitor** (next, previous or a number), and **list** — on the **named** app's own
+  windows, or with none named, the frontmost window that is not the assistant's.
+* **Never a window of the assistant's own process tree**, including the terminal
+  it was started from.
+* **Every change is read back from the system.** A window that did not move is
+  reported as not moved; a half really is half the screen; a monitor that does not
+  exist is refused.
+* **One app's own volume** (*"turn Spotify down"*) and **close everything except…**
+  — what will close is put on screen for you to confirm first, then each app is
+  closed politely so unsaved work survives.
+* Linux (wmctrl / xdotool) and macOS (System Events) for the main actions; what a
+  system cannot do is said, not pretended.
+
+**Opening an app** now uses the system's own list of installed programs (Start Menu
+and Store apps). A name that is not on it is matched by meaning — *Taschenrechner*,
+*Hesap Makinesi*, *calculadora* and *vs code* are all found — instead of typing a
+guess into the Start Menu.
+
+### 🛰️ A new HUD
+
+* **One living screen.** The background is a single painted scene — grid, hex or
+  stars, guide circles round the core, and lines from every panel to the centre,
+  with pulses running along them.
+* **Panels as HUD modules**: a numbered tab, an outer ruler, a header line that
+  meets the core's line; they build themselves at start-up and flash when a value
+  changes. The classic boxed panels are still one setting away.
+* **Arc Core**, a new centrepiece: a bearing scale, turning segmented rings, your
+  CPU and memory as thick arcs with their figures inside, a radar sweep and a voice
+  line that follows the real audio — green while listening, amber while speaking.
+  It builds itself from the centre out and follows the cursor with depth. The 3-D
+  reactor and the face are still there.
+* **SYSTEMS** as ring gauges — CPU, memory, GPU and now the system disk, amber from
+  85 %. On Windows a **WINDOWS** panel shows your open apps; a click brings one to
+  the front.
+* **The dock**: a row of round buttons at the bottom — SETUP, CONTROLS, LOOK,
+  PLUGINS, MEMORY, SCREEN — instead of buttons in the header; drawers open upward
+  over their button.
+* **One pop-up at a time**, fitted between the header and the dock — again on every
+  resize, fullscreen included. Every pop-up wears the same frame: corner brackets,
+  scanlines, a lit top edge.
+
+### 🎨 Appearance
+
+**LOOK** in the dock: the centre (Arc Core / Reactor / Face), colour presets or your
+own, panels HUD or classic, background (grid / hex / stars / plain), motion (full /
+calm / still), glow, panel glass, parallax, scanlines, the start-up build, and which
+panels show. Applied live and saved as `ui_look`. A new install starts with the Arc
+Core; a choice you already made is kept.
+
+### 🧩 Academy plugins run here unchanged
+
+> 🎓 **The plugins are not in this repository.** WhatsApp, Telegram, Gmail and
+> Calendar control, the screen agent, Face Lock, Gesture Control, Holo Desk, Planet
+> Watch and the rest are given to members of the
+> **[FatihMakes Academy](https://whop.com/fatihmakes/products/fatihmakes-academy/)**.
+> Drop their files into `plugins/` and they run as they are.
+
+A plugin is written once and given to Academy members; the same file now loads in
+JARVIS. Instead of rewriting the plugins, JARVIS offers the modules they use —
+paths, sentences by key (`locales/`), cameras, input lock, a secret store, the
+installed-apps list, the user's region and language, MET Norway weather and more.
+
+* 28 of 29 plugins load; the one that does what JARVIS already does shows
+  **BUILT IN** instead of a failure.
+* A plugin missing a package names the one pip installs — `pip install
+  opencv-python`, not `cv2`.
+* **The weather tool answers with real numbers** (MET Norway, places from
+  OpenStreetMap) instead of opening a Google page.
+
+### 🔒 Face Lock, the lock screen and your PIN
+
+A plugin can now hold the computer's input — **Face Lock** does, until it has seen
+you.
+
+* A lock screen covers the window and switches off what is under it while a lock
+  is held. While locked, the microphone is not listened to (not even for the wake
+  word), routines say nothing, and commands from the phone dashboard are refused —
+  they would walk round the lock.
+* **"Unlock another way"** takes your own PIN, set with **UNLOCK PIN** in the SETUP drawer.
+  Only a salted PBKDF2 hash is kept, never the PIN; wrong tries are slowed down,
+  and the current PIN is needed to change it. Without a PIN, Face Lock never locks
+  at start — and says so itself.
+* The models Face Lock, Gesture Control and Holo Desk see with ship in `models/`,
+  so a plugin is only its `.py` files.
+
+### 🩹 Fixes
+
+* **The secret files were never actually ignored by git.** Six `.gitignore` rules
+  had a comment on the same line, and git reads the whole line — spaces and all —
+  as the pattern. The API key file, the dashboard's TLS private key, a linked
+  WhatsApp session and Google OAuth tokens would all have been committed. Each
+  comment has its own line now, and every rule was checked with `git check-ignore`.
+  **If you pushed your own copy of an earlier Mark, check that `config/api_keys.json`
+  is not in it.**
 
 ---
 
@@ -72,6 +180,15 @@ It's not just an assistant — it's an extension of your digital life.
 ### Core Features
 | Feature | Description |
 |---|---|
+| 🎯 The Right Tool | Measured on 110 real requests in 7 languages — 99–100 % reach the right tool, with or without 28 Academy plugins installed |
+| 🪟 Windows by Name | Minimise, maximise, snap, focus, move to another monitor or turn down **one named app** — read back from the system, never the assistant's own windows |
+| 🔎 Apps by Their Real Names | Opening an app matches the programs actually installed, by meaning, in any language |
+| 🛰️ Living HUD | Numbered panels wired to the centre, a dock of round buttons, one pop-up at a time fitted to the window |
+| 🌀 Arc Core | A new centrepiece — bearing scale, turning rings, CPU and memory arcs, radar sweep, a voice line that follows the real audio |
+| 🎨 Appearance Panel | Centre, colour, background, motion, glow, glass, parallax, scanlines and which panels show — applied live |
+| 🧩 Academy Plugins, Unchanged | The plugin file that runs in Torvis loads here as it is — plugins come with the [FatihMakes Academy](https://whop.com/fatihmakes/products/fatihmakes-academy/) |
+| 🔒 Face Lock & PIN | A plugin can lock the computer until it has seen you; your own PIN, kept only as a hash, unlocks it another way |
+| 🌦️ Real Weather | Numbers from MET Norway for any place, instead of a search page |
 | 🧵 Background Tasks | Long work runs beside the conversation — checkpointed every step, resumed after a restart, stopped, finished early or re-steered by voice |
 | 🔬 Deep Research | Plans the questions, reads sources in full, checks every quote against the saved page in code, and writes a cited report in your language |
 | 🧑‍🔬 Agents as Files | An agent is a Markdown file in `agents/` — its tools, time budget and instructions. Adding one is one file |
@@ -145,7 +262,7 @@ It's not just an assistant — it's an extension of your digital life.
 
 ---
 
-## 🆕 What's New in Mark LVII
+## 📦 Previously, in Mark LVII
 
 No new dependency. Everything below is built from what the app already had: the
 Gemini ladder, the DuckDuckGo search the web tool already used, and PyQt.
@@ -795,15 +912,16 @@ It is held in memory only, deliberately: writing it to disk would make a fresh l
 | **LVI** | Choose your engine · local & third-party models · Whisper + Piper in ~50 languages · language-following voice · ElevenLabs · tool budget for small models · verified outcomes instead of claimed ones · close an app by name · untrusted-content boundary · platform honesty on Wayland and macOS · hardened phone dashboard |
 | *shared* | The last five above also shipped to LIII, LIV and LV at the same time — moving up a Mark never loses them |
 | **LVII** | Background tasks · agents as files · deep research with quotes checked in code · one routine engine for briefing, check-ins, news watch and reminders · quiet hours · command-center HUD · 3-D reactor core · re-measured model ladder |
-| **LVIII+** | MCP tools · an approval policy for actions · event-driven proactivity · a knowledge folder · conversation history · interrupt by voice |
+| **LVIII** | The right tool, measured (90 % → 99–100 %) · windows by the app's name · apps by their real names · living HUD with the Arc Core · Appearance panel · Academy plugins run unchanged · Face Lock with a PIN · real weather numbers |
+| **LIX+** | MCP tools · an approval policy for actions · event-driven proactivity · a knowledge folder · conversation history · interrupt by voice |
 
 ---
 
 ## ⚡ Quick Start
 
 ```bash
-git clone https://github.com/FatihMakes/Mark-LVII.git
-cd Mark-LVII
+git clone https://github.com/FatihMakes/Mark-LVIII.git
+cd Mark-LVIII
 python setup.py        # installs deps for YOUR OS + the browser automation engine
 python main.py
 ```
@@ -827,6 +945,8 @@ python main.py
 | **API Key** | Free Gemini API key (entered on first launch → `config/api_keys.json`). Only for the Gemini engine — a fully local setup needs no key and no account |
 | **GPU** | **Not required, anywhere.** The avatar and HUD video are rendered in software; local speech recognition and the neural voice both run on the CPU by default |
 | **YouTube on the HUD** | `yt-dlp`, installed by `setup.py`. Without it, local files and direct URLs still play and YouTube links open in the browser with an explanation |
+| **Webcam** *(optional)* | Only for the camera plugins (Face Lock, Gesture Control, Holo Desk). Their models ship in `models/`; nothing is downloaded |
+| **Academy plugins** | `sgp4`, `babel` and `av` are installed with everything else. The Push-up counter's body tracking needs `pip install mediapipe` (about 50 MB), which is not installed by default |
 | **Wake word** *(optional)* | One-click download from ⚙ → WAKE WORD (`openwakeword`, a few MB, fully local) |
 | **A different engine** *(optional)* | Nothing extra. ⚙ → ENGINE & PROVIDERS talks to any local or hosted model over HTTP using a library the app already has |
 | **Local speech recognition** *(optional)* | `faster-whisper`, installed from the same panel. **CPU is the default** — a GPU is an option, never a requirement |
@@ -837,7 +957,7 @@ python main.py
 ## 🗂️ Project Structure
 
 ```
-Mark LVII/
+Mark LVIII/
 ├── main.py                   # Core loop — Gemini Live session, audio I/O, viseme extraction, tool dispatch
 ├── ui.py                     # JarvisUI — what main.py builds and plugins receive as `player`;
 │                             #   re-exports every name the old single-file ui.py defined
@@ -847,7 +967,9 @@ Mark LVII/
 │   ├── hud.py                # The centre canvas — backdrop, reactor or face, waveform, state
 │   ├── reactor.py            # 3-D reactor core — depth-cued projection, cached static layers
 │   ├── widgets.py            # Glass panels, gauges, sparkline, log, task and routine rows
-│   ├── window.py             # MainWindow — header, columns, drawers, content panel
+│   ├── window.py             # MainWindow — header, columns, dock, drawers, content panel
+│   ├── look.py               # The painted scene, the dock, HUD panel modules and the Appearance panel
+│   ├── lock_screen.py        # Covers the window while a plugin holds the input; PIN unlock
 │   ├── overlays.py           # Setup, customise, memory, plugins, audio overlays
 │   ├── providers_panel.py    # ENGINE & PROVIDERS
 │   └── metrics.py            # CPU / RAM / GPU / network readings
@@ -875,36 +997,15 @@ Mark LVII/
 ├── plugins/                  # OPTIONAL skills — delete any file and it is simply gone
 │   │                         #   next launch. This is where anything that is NOT
 │   │                         #   about driving the computer lives; see actions/.
-│   ├── _template.py          # Copy this to write a new skill — one file, drop in, done
-│   │                         #   A file starting with _ is a shared driver, not a skill:
-│   │                         #   the loader skips it, and the skills beside it import it.
-│   ├── _whatsapp_core.py     # Shared WhatsApp driver — desktop app or Web, all three OSes
-│   ├── whatsapp_call.py      # Place and end WhatsApp voice / video calls
-│   ├── whatsapp_guard.py     # Answer, decline or auto-reply to INCOMING WhatsApp calls
-│   ├── telegram_remote.py    # Drive JARVIS from anywhere over Telegram
-│   ├── chat_takeover.py      # Reads an on-screen chat and replies in it
-│   ├── screen_agent.py       # Looks at the screen and works it, step by step
-│   ├── gmail_control.py      # Read, search, send and draft email
-│   ├── calendar_control.py   # Read and create calendar events
-│   ├── obsidian_vault.py     # Read and write notes in an Obsidian vault
-│   ├── document_review.py    # Review a document and report what should change
-│   ├── excel_writer.py       # Spreadsheet output
-│   ├── code_helper.py        # Write and run small programs
-│   ├── dev_agent.py          # Multi-file project work
-│   ├── image_generator.py    # Generate images
-│   ├── upload_video.py       # Upload the video on your Desktop to YouTube
-│   ├── youtube_video.py      # Search, summarise and fetch transcripts
-│   ├── printer_control.py    # 3D printers, over MQTT
-│   ├── home_assistant.py     # Smart-home devices
-│   ├── game_updater.py       # Update or install games through their launcher
-│   ├── flight_finder.py      # Flight search
-│   ├── shopping_list.py      # Shopping list
-│   ├── pomodoro.py           # Pomodoro timer
-│   ├── water_reminder.py     # Hydration reminders with intake tracking
-│   ├── quiz.py               # Spoken quizzes
-│   ├── spaced_repetition.py  # Flashcard review
-│   ├── calorie_counter.py    # Food through the webcam
-│   └── pushup_counter.py     # Counts pushups through the webcam
+│   └── _template.py          # Copy this to write a new skill — one file, drop in, done
+│                             #   A file starting with _ is a shared driver, not a skill:
+│                             #   the loader skips it, and the skills beside it import it.
+│                             #   The plugins themselves — WhatsApp, Telegram, Gmail,
+│                             #   Calendar, Screen agent, Face Lock, Gesture Control,
+│                             #   Holo Desk, Planet Watch and more — are not in this
+│                             #   repository: they are given to FatihMakes Academy
+│                             #   members (link in "Academy plugins" above). Drop
+│                             #   their files in here and they run unchanged.
 ├── actions/                  # Bundled skills — each self-describes via a TOOL dict + handler
 │                             #   Everything here drives the COMPUTER, which is what decides
 │                             #   whether a new skill belongs in this folder at all.
@@ -917,7 +1018,8 @@ Mark LVII/
 │   ├── reminder.py           # OS-native scheduled notifications, also said aloud
 │   ├── system_monitor.py     # CPU / RAM / GPU / temperature telemetry
 │   ├── computer_settings.py  # Volume, brightness, WiFi, power (per-OS)
-│   ├── computer_control.py   # Keyboard shortcuts, mouse, window management
+│   ├── computer_control.py   # Keyboard shortcuts, mouse, closing apps
+│   ├── window_control.py     # A named app's windows — minimise, snap, monitors, its own volume
 │   ├── open_app.py           # Application launcher (per-OS name map)
 │   ├── browser_control.py    # Web browser control
 │   ├── file_controller.py    # File system operations
@@ -970,7 +1072,18 @@ Mark LVII/
 │   ├── audio_devices.py      # Microphone / speaker list — filtered, measured, resolved by name
 │   ├── plugin_loader.py      # Plugin engine — discovery, validation, crash isolation
 │   ├── action_loader.py      # Bundled-action engine — the built-in twin of plugin_loader
-│   └── wake_word.py          # Local "Hey Jarvis" detector — own thread, offline, opt-in
+│   ├── wake_word.py          # Local "Hey Jarvis" detector — own thread, offline, opt-in
+│   ├── inputlock.py          # A plugin can hold the input (Face Lock); the PIN, as a salted hash
+│   ├── installed_apps.py     # The programs this computer really has — Start Menu and Store apps
+│   ├── weather_met.py        # MET Norway forecasts, places from OpenStreetMap
+│   ├── cameras.py            # Which cameras this computer has, by name, and the one you chose
+│   ├── qt/                   # One Qt binding for the app and every plugin (PyQt6 first)
+│   └── …                     # paths, i18n, language, region, secretstore and the other modules
+│                             #   Academy plugins import — so they run here unchanged
+├── locales/                  # Sentences by key, and language names in every language
+├── models/                   # What the camera plugins see with — OpenCV Model Zoo, unchanged
+│   ├── face/                 # YuNet face detection + SFace face recognition (Face Lock)
+│   └── hands/                # MediaPipe palm detection + hand pose (Gesture Control, Holo Desk)
 └── config/
     ├── api_keys.json         # API key, name, voice, colour, toggles — created on first launch (git-ignored)
     └── certs/                # Self-signed TLS pair for the phone dashboard — generated locally (git-ignored)
@@ -983,6 +1096,9 @@ Mark LVII/
 | Asset | Source | Licence |
 | --- | --- | --- |
 | `core/face_model.obj` | [MediaPipe](https://github.com/google-ai-edge/mediapipe) canonical face model — 468 vertices of measured human face geometry | Apache License 2.0 |
+| `models/face/face_detection_yunet_2023mar.onnx` | [OpenCV Model Zoo](https://github.com/opencv/opencv_zoo) — YuNet face detection | MIT |
+| `models/face/face_recognition_sface_2021dec_int8.onnx` | [OpenCV Model Zoo](https://github.com/opencv/opencv_zoo) — SFace face recognition | Apache License 2.0 |
+| `models/hands/*.onnx` | [OpenCV Model Zoo](https://github.com/opencv/opencv_zoo) — MediaPipe palm detection and hand pose | Apache License 2.0 |
 
 ---
 
@@ -998,6 +1114,8 @@ Everything stays on your machine. There is no MARK server, no telemetry and no a
 | Background tasks, their checkpoints and saved pages | `memory/tasks/` | Delete a task's files to remove it; finished tasks beyond the latest 100 are pruned. |
 | Task reports | `reports/` | Plain Markdown. |
 | Your routines and quiet hours | `memory/routines.json` | Delete it and the built-in routines are recreated from your settings. |
+| Your unlock PIN | `config/api_keys.json` (`lock_pin`) | Only a salted PBKDF2 hash — the PIN itself is never written anywhere. |
+| How the HUD looks | `config/api_keys.json` (`ui_look`) | Colour, centre, panels, motion — nothing personal. |
 
 All of them are listed in `.gitignore`, so a fork or a pull request cannot leak them by accident. **If you have already committed `config/api_keys.json` anywhere public, revoke that key** at [aistudio.google.com](https://aistudio.google.com/app/apikey) and generate a new one — removing the file in a later commit does not remove it from the history.
 

@@ -188,7 +188,7 @@ def save_push_to_talk_enabled(enabled: bool) -> None:
     _save_flag("push_to_talk_enabled", enabled)
 
 
-HUD_STYLES = ("face", "core")
+HUD_STYLES = ("deck", "face", "core")
 
 
 def get_hud_style() -> str:
@@ -199,13 +199,15 @@ def get_hud_style() -> str:
     with; anyone who preferred the older look can switch back in ⚙ and the
     choice survives a restart.
     """
-    v = str(load_api_keys().get("hud_style", "face")).strip().lower()
-    return v if v in HUD_STYLES else "face"
+    # Mark 58: the Deck is the look a new install starts with; a choice
+    # already made (the head, the reactor) is kept.
+    v = str(load_api_keys().get("hud_style", "deck")).strip().lower()
+    return v if v in HUD_STYLES else "deck"
 
 
 def save_hud_style(style: str) -> None:
     s = str(style or "").strip().lower()
-    _save_flag("hud_style", s if s in HUD_STYLES else "face")
+    _save_flag("hud_style", s if s in HUD_STYLES else "deck")
 
 
 def get_ui_scale() -> float:
@@ -388,9 +390,12 @@ def save_output_device(name: str) -> None:
     _patch_config(output_device=(name or "").strip())
 
 
-def get_plugin_enabled(plugin_name: str) -> bool:
-    """Plugins are enabled by default the moment they're discovered (opt-out model)."""
-    return load_api_keys().get("plugins_enabled", {}).get(plugin_name, True)
+def get_plugin_enabled(plugin_name: str, default: bool = True) -> bool:
+    """Plugins are enabled by default the moment they're discovered (opt-out
+    model). `default` is what to answer before the user chose (plugins written
+    for Torvis pass their own)."""
+    v = load_api_keys().get("plugins_enabled", {}).get(plugin_name)
+    return v if isinstance(v, bool) else default
 
 
 # ── Per-plugin settings ("tokens" / connection details) ───────────────────────
@@ -666,3 +671,48 @@ def save_providers(mode: str = None, pipeline: dict = None, creds: dict = None,
 
     data["providers"] = block
     _write_config(data)
+
+
+# ── Mark 58: how the interface looks (gui/look.py) ───────────────────────────
+# One dict under "ui_look", so a new option is one default here and nothing
+# else; an unknown or broken value falls back to its default, never an error.
+UI_LOOK_DEFAULTS = {
+    "panels": "hud",        # hud | classic
+    "motion": "full",       # full | calm | off
+    "backdrop": "grid",     # grid | hex | stars | plain
+    "glow": 70,             # 0-100
+    "glass": 55,            # 0-100: how solid the panels are
+    "parallax": True,
+    "scanlines": True,
+    "boot": True,
+    "modules": {"systems": True, "windows": True, "network": True,
+                "status": True, "tasks": True},
+}
+_UI_LOOK_CHOICES = {"panels": ("hud", "classic"), "motion": ("full", "calm", "off"),
+                    "backdrop": ("grid", "hex", "stars", "plain")}
+
+
+def get_ui_look() -> dict:
+    raw = load_api_keys().get("ui_look")
+    raw = raw if isinstance(raw, dict) else {}
+    out = {}
+    for k, dv in UI_LOOK_DEFAULTS.items():
+        v = raw.get(k, dv)
+        if k in _UI_LOOK_CHOICES:
+            v = str(v).lower()
+            v = v if v in _UI_LOOK_CHOICES[k] else dv
+        elif isinstance(dv, bool):
+            v = bool(v) if isinstance(v, (bool, int)) else dv
+        elif isinstance(dv, int):
+            try:
+                v = max(0, min(100, int(v)))
+            except (TypeError, ValueError):
+                v = dv
+        elif isinstance(dv, dict):
+            v = {m: bool(v.get(m, on)) if isinstance(v, dict) else on for m, on in dv.items()}
+        out[k] = v
+    return out
+
+
+def save_ui_look(look: dict) -> None:
+    _save_flag("ui_look", {k: look[k] for k in UI_LOOK_DEFAULTS if k in look})

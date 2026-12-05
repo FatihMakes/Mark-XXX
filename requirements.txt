@@ -21,7 +21,6 @@ httpx>=0.27,<1
 
 # ── Web search & browser control ──────────────────────────────────────────────
 requests>=2.31,<3
-certifi>=2024.2.2            # HTTPS roots beside the system's (core/tls.py)
 beautifulsoup4>=4.12,<5
 playwright>=1.40,<2
 
@@ -139,3 +138,14 @@ pynvml                       # system_monitor + the HUD's GPU meter (NVIDIA)
 # macOS / Linux OS actions (volume, brightness, reminders) shell out to native
 # tools (pactl / brightnessctl / osascript / systemd), so no extra Python
 # packages are needed there — nothing Windows-specific is ever pulled in.
+
+# ── Plugins from the Academy ──────────────────────────────────────────────────
+# Plugins written for Torvis run here unchanged; these few they use are small
+# and installed with everything else. (A plugin that needs something more says
+# exactly what to install when it cannot load - core/plugin_loader.)
+sgp4              # Planet Watch: satellite and ISS positions
+babel>=2.14,<3    # Planet Watch: country and language names in the user's language (CLDR)
+av>=12            # Video summarizer: reads the sound of a video file
+#
+# Not installed by default (about 50 MB): the Push-up counter's body tracking.
+#   pip install mediapipe

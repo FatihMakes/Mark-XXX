@@ -32,15 +32,6 @@ for _stream in ("stdout", "stderr"):
     except Exception:
         pass          # pythonw / redirected pipes / anything exotic — never fatal
 
-# ── HTTPS trusts the system's roots AND certifi's ────────────────────────────
-# A Windows store that never fetched a root failed every urllib call to that
-# site with an "SSL problem" (CERTIFICATE_VERIFY_FAILED). core/tls.py.
-try:
-    from core import tls as _tls
-    _tls.install()
-except Exception as _e:
-    print(f"[tls] not installed: {type(_e).__name__}")
-
 # ─────────────────────────────────────────────────────────────────────────────
 
 import asyncio
@@ -71,7 +62,7 @@ from memory.memory_manager import (
 # Only tools that are tied to live-session state stay inline in this file
 # (screen_process, close_camera, save_memory, manage_monitor, shutdown_jarvis,
 # system_status).
-from core import outcome
+from core import inputlock, outcome
 from core.action_loader import strip_meta
 from actions.screen_processor  import _capture_camera, _capture_screen
 from actions.system_monitor    import SystemMonitor, get_system_status
@@ -457,10 +448,11 @@ TOOL_DECLARATIONS = [
     {
         "name": "shutdown_jarvis",
         "description": (
-            "Shuts down the assistant completely. "
-            "Call this when the user expresses intent to end the conversation, "
-            "close the assistant, say goodbye, or stop Jarvis. "
-            "The user can say this in ANY language."
+            "Shuts the assistant's program down completely - it closes at once. "
+            "Only when the user explicitly asks to quit, close, exit or turn off "
+            "the assistant itself ('shut down', 'close Jarvis', 'exit'), in any "
+            "language. NOT for thanks, 'that's all', 'bye', 'see you' or the end "
+            "of a topic: then just answer briefly - the assistant stays on."
         ),
         "parameters": {
             "type": "OBJECT",
@@ -471,8 +463,11 @@ TOOL_DECLARATIONS = [
         "name": "save_memory",
         "description": (
             "Save an important personal fact about the user to long-term memory. "
-            "Call this silently whenever the user reveals something worth remembering: "
-            "name, age, city, job, preferences, hobbies, relationships, projects, or future plans. "
+            "Call this silently whenever the user STATES something about themselves "
+            "or their life worth remembering: name, age, city, job, preferences, hobbies, "
+            "relationships, projects, or future plans. A question they ask or a task they "
+            "give is not such a fact, and neither is the conversation itself - a greeting, "
+            "what was just asked, how it went. "
             "Do NOT call for: weather, reminders, searches, or one-time commands. "
             "Do NOT announce that you are saving — just call it silently. "
             "Values must be in English regardless of the conversation language."
@@ -749,6 +744,13 @@ class JarvisLive:
         except Exception as e:
             print(f"[Routines] unavailable, using the fixed schedules: {e}")
 
+        # The input lock (core/inputlock): a plugin may hold this computer's own
+        # input - Face Lock does, until it has seen the owner. Holders are handed
+        # the interface here; the last one letting go wakes what waited for it.
+        inputlock.attach(self.ui, can_speak=lambda: bool(getattr(self, "session", None)
+                                                         and getattr(self, "_loop", None)))
+        inputlock.on_release(self._after_unlock)
+
         # ── Wake word ────────────────────────────────────────────────────────
         # _awake gates the mic (see _listen_audio) and the background speakers.
         # It is True whenever wake word is OFF, so default behaviour is unchanged.
@@ -974,8 +976,21 @@ class JarvisLive:
     # said now, and how to say it. Everything reaches the session the way a
     # plugin's speech does.
 
+    def _after_unlock(self) -> None:
+        """The input lock was let go: now is when the user arrived."""
+        self._last_user_speech = time.monotonic()
+        poke = getattr(getattr(self, "_routines", None), "poke", None)
+        if callable(poke):
+            try:
+                poke()
+            except Exception:
+                pass
+
     def _routine_ready(self) -> bool:
         if not getattr(self, "session", None) or not getattr(self, "_loop", None):
+            return False
+        # Locked: nothing is said to whoever sits at the computer by itself.
+        if inputlock.held():
             return False
         if not getattr(self, "_awake", False):
             return False
@@ -1797,6 +1812,10 @@ class JarvisLive:
         loop = asyncio.get_event_loop()
 
         def callback(indata, frames, time_info, status):
+            # Locked (core/inputlock): this computer's microphone is not
+            # listened to at all - not even for the wake word.
+            if inputlock.held():
+                return
             # ── Wake-word gate ───────────────────────────────────────────────
             # While asleep, the mic audio NEVER goes to Gemini (nothing is
             # streamed, so JARVIS can't respond to speech not addressed to it and
@@ -2544,6 +2563,11 @@ class JarvisLive:
                     self._dashboard._command_queue.get(), timeout=0.5
                 )
                 if not text:
+                    continue
+                # Locked (core/inputlock, Face Lock): a command from the web
+                # dashboard would walk round the lock - refused, not queued.
+                if inputlock.held():
+                    print("[Dashboard] Command refused: this computer is locked")
                     continue
                 # Wait up to 8s for session to become ready after a wake
                 for _ in range(80):

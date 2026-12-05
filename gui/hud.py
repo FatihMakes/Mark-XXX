@@ -24,7 +24,7 @@ from PyQt6.QtCore import (
 from PyQt6.QtGui import (
     QBrush, QColor, QConicalGradient, QDragEnterEvent, QDropEvent, QFont,
     QFontDatabase, QKeySequence, QLinearGradient, QPainter, QPainterPath,
-    QPen, QPixmap, QRadialGradient, QShortcut,
+    QPen, QPixmap, QPolygonF, QRadialGradient, QShortcut,
 )
 from PyQt6.QtWidgets import (
     QApplication, QComboBox, QFileDialog, QFrame, QHBoxLayout, QLabel, QLineEdit,
@@ -118,6 +118,17 @@ class HudCanvas(QWidget):
         self._vis_i = None        # first schedule frame not yet handed to the mouth
         self._base_scale = 1.0    # slow "breathing" target; amp is added per-frame
         self._base_halo  = 55.0
+
+        # Mark 58 HUD: motion phase (scaled by the user's motion choice), the
+        # start-up build, the lines to the panels and the cursor's pull.
+        self._mphase = 0.0
+        self._boot_t0 = None
+        self._lines: list = []
+        self._par = (0.0, 0.0)
+        rnd = random.Random(5858)
+        self._motes = [(rnd.random(), rnd.random(), rnd.uniform(0.4, 1.4),
+                        rnd.uniform(0.7, 1.9), rnd.uniform(0, 6.3), rnd.random() < 0.3)
+                       for _ in range(42)]
 
         self._tmr = QTimer(self)
         self._tmr.timeout.connect(self._step)
@@ -335,6 +346,21 @@ class HudCanvas(QWidget):
         # a rate that changes with state jumps the rings the instant JARVIS
         # starts talking. Same lesson the head's sway taught.
         self._core_phase += min(0.10, max(0.0, dt))
+        try:
+            from gui.look import LOOK
+            self._mphase += min(0.10, max(0.0, dt)) * LOOK.motion
+            if LOOK.get("parallax", True) and LOOK.motion > 0 and self.isVisible():
+                from PyQt6.QtGui import QCursor
+                win = self.window()
+                c = win.mapFromGlobal(QCursor.pos())
+                tx = max(-1.0, min(1.0, (c.x() - win.width() / 2) / max(1, win.width() / 2)))
+                ty = max(-1.0, min(1.0, (c.y() - win.height() / 2) / max(1, win.height() / 2)))
+            else:
+                tx = ty = 0.0
+            px, py = self._par
+            self._par = (px + (tx - px) * 0.06, py + (ty - py) * 0.06)
+        except Exception:
+            pass
 
         if self._avatar is not None and self.hud_style == "face":
             self._avatar.step(dt, amp, speaking=self.speaking,
@@ -441,6 +467,299 @@ class HudCanvas(QWidget):
         live = (self.speaking or amp > 0.04) and not self.muted
         self._reactor.paint(p, cx, cy, r, main, acc, qcol(C.WHITE), amp, live,
                             self._assistant_name or "")
+
+    def set_readouts(self, cpu: float, mem: float, net: str) -> None:
+        """The computer's state for the arcs around the core (the window's
+        metrics timer, every 2 s)."""
+        self._ro = (max(0.0, min(100.0, float(cpu))), max(0.0, min(100.0, float(mem))), str(net or ""))
+
+    # ── Mark 58 HUD helpers ──────────────────────────────────────────────────
+    def set_connectors(self, lines) -> None:
+        """The lines from the panels to the core, in this widget's space, for
+        the pulses that run along them."""
+        self._lines = [list(l) for l in (lines or [])]
+
+    def start_boot(self) -> None:
+        from gui.look import LOOK
+        if LOOK.get("boot", True) and LOOK.motion > 0:
+            self._boot_t0 = time.time()
+
+    def _boot(self, start: float, dur: float = 0.38) -> float:
+        """How far one layer of the core has built itself, 0..1, smoothed."""
+        if self._boot_t0 is None:
+            return 1.0
+        b = (time.time() - self._boot_t0) / 2.4
+        if b >= 1.6:
+            self._boot_t0 = None
+            return 1.0
+        x = max(0.0, min(1.0, (b - start) / dur))
+        return x * x * (3 - 2 * x)
+
+    def _band(self):
+        W, H = self.width(), self.height()
+        cx, cy = W / 2, H / 2
+        fw = min(W, H)
+        sy = min(cy + fw * 0.38, H - 74.0)
+        band_t = 30.0
+        band_h = max(60.0, sy - 14.0 - band_t)
+        return W, H, cx, sy, band_t, band_h
+
+    def core_geometry(self):
+        """(cx, cy, r) of the centrepiece, in this widget's space."""
+        W, H, cx, sy, band_t, band_h = self._band()
+        from gui.look import LOOK
+        if self.hud_style == "deck":
+            k = 2.3 if LOOK.hud else 2.12
+            r = min(W * (0.33 if LOOK.hud else 0.36), band_h / k)
+            return cx, band_t + band_h / 2.0, r
+        fw = min(W, H)
+        if self.hud_style == "face" and self._avatar is not None:
+            r_head = min(fw * 0.355, band_h / (self._avatar.SPAN + 0.08))
+            head_cy = band_t + (band_h - self._avatar.SPAN * r_head) / 2.0 + r_head
+            return cx, head_cy, r_head * 1.05
+        if self._reactor is not None:
+            ext = Reactor3D.TOP + Reactor3D.BOTTOM
+            r = min(W * 0.25, band_h / ext)
+            core_cy = band_t + (band_h - ext * r) / 2.0 + Reactor3D.TOP * r
+            # the rings reach about 1.2 core radii out to the sides
+            return cx, core_cy, r * 1.2
+        r = min(W * 0.46, band_h / 2.0)
+        return cx, band_t + band_h / 2.0, r
+
+    def _paint_deck(self, p: QPainter, cx0: float, cy0: float, r: float) -> None:
+        """Mark 58's centrepiece, from the outside in: a bearing scale, a
+        segmented ring with a running highlight, the computer's own CPU and
+        memory as arcs (the assistant's name and the release written in the
+        gaps), a radar sweep, two tilted orbits, three broken rings, a
+        hexagon, 60 voice bars on the real audio level and a breathing core.
+
+        At start-up it builds itself from the core outward; with parallax on,
+        the inner layers lean toward the cursor more than the outer ones,
+        which reads as depth. All flat 2-D, a few hundred primitives."""
+        from gui.look import LOOK
+        t = self._mphase * 2.08
+        amp = self._amp_disp
+        gk = LOOK.glow
+        if self.muted:
+            main = acc = qcol(C.MUTED_C)
+        elif self.speaking:
+            main, acc = qcol(C.PRI), qcol(C.AMB)
+        elif self.state in ("THINKING", "PROCESSING"):
+            main, acc = qcol(C.PRI), qcol(C.ACC2)
+        elif self.state == "LISTENING":
+            main, acc = qcol(C.PRI), qcol(C.GREEN)
+        else:
+            main, acc = qcol(C.PRI), qcol(C.PRI)
+        cpu, mem, net = getattr(self, "_ro", (0.0, 0.0, ""))
+        par_x, par_y = self._par
+
+        def at(depth):
+            return cx0 + par_x * depth * 12.0, cy0 + par_y * depth * 9.0
+
+        def arc(c, rad, width, start_deg, span_deg, col, alpha, cap=Qt.PenCapStyle.FlatCap):
+            pen = QPen(with_alpha(col, max(0.0, min(1.0, alpha))), width)
+            pen.setCapStyle(cap)
+            p.setPen(pen)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawArc(QRectF(c[0] - rad, c[1] - rad, rad * 2, rad * 2),
+                      int(start_deg * 16), int(span_deg * 16))
+
+        def arc_text(c, text, rad, centre_deg, size, col, bottom=False):
+            p.setFont(px_font(size, QFont.Weight.DemiBold, spacing=0))
+            fm = p.fontMetrics()
+            step = math.degrees((fm.horizontalAdvance("M") * 1.05) / max(1.0, rad))
+            n = len(text)
+            p.setPen(QPen(col))
+            for i, ch in enumerate(text):
+                off = (i - (n - 1) / 2) * step
+                ang = centre_deg - off if bottom else centre_deg + off
+                ar = math.radians(ang)
+                p.save()
+                p.translate(c[0] + math.cos(ar) * rad, c[1] + math.sin(ar) * rad)
+                p.rotate(ang - 90 if bottom else ang + 90)
+                p.drawText(QRectF(-8, -8, 16, 16), Qt.AlignmentFlag.AlignCenter, ch)
+                p.restore()
+
+        # light behind it
+        b = self._boot(0.0, 0.3)
+        c = at(1.0)
+        glow = QRadialGradient(c[0], c[1], r * 1.1)
+        glow.setColorAt(0.0, with_alpha(acc if self.speaking else main, min(0.4, 0.16 * gk) * b))
+        glow.setColorAt(0.6, with_alpha(main, 0.04 * gk * b))
+        glow.setColorAt(1.0, with_alpha(main, 0.0))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QBrush(glow))
+        p.drawEllipse(QPointF(c[0], c[1]), r * 1.1, r * 1.1)
+
+        # 1 · bearing scale (drawn round as it builds)
+        b = self._boot(0.62, 0.5)
+        if b > 0:
+            c = at(0.0)
+            p.setPen(QPen(with_alpha(main, 0.35), 1))
+            for i in range(int(180 * b)):
+                deg = i * 2
+                a = math.radians(deg - 90)
+                long_ = deg % 10 == 0
+                r0 = r * (0.965 if long_ else 0.98)
+                p.drawLine(QLineF(c[0] + math.cos(a) * r0, c[1] + math.sin(a) * r0,
+                                  c[0] + math.cos(a) * r, c[1] + math.sin(a) * r))
+            if r > 150 and b >= 1.0:
+                p.setFont(px_font(8, mono=True))
+                p.setPen(QPen(with_alpha(main, 0.55)))
+                for deg in range(0, 360, 30):
+                    a = math.radians(deg - 90)
+                    tx, ty = c[0] + math.cos(a) * r * 1.055, c[1] + math.sin(a) * r * 1.055
+                    p.drawText(QRectF(tx - 16, ty - 7, 32, 14), Qt.AlignmentFlag.AlignCenter, f"{deg:03d}")
+            # four reticle brackets just outside, turning slowly
+            arc_r = r * 1.0 + 6
+            for k in range(4):
+                st = 45 + k * 90 + t * 2.5
+                arc(c, arc_r, 2.2, st - 9, 18, main, 0.85 * b)
+
+        # 2 · segmented ring with a running highlight
+        b = self._boot(0.52)
+        if b > 0:
+            c = at(0.2)
+            seg_r = r * 0.90 * (0.75 + 0.25 * b)
+            head = (t * 22.0) % 360.0
+            for i in range(36):
+                st = i * 10 - t * 6
+                d = ((head - (st % 360.0)) % 360.0)
+                hot = max(0.0, 1.0 - d / 90.0)
+                arc(c, seg_r, max(2.0, r * 0.012), st, 7.0, main,
+                    (0.35 + (0.25 if i % 3 == 0 else 0) + 0.55 * hot) * b)
+
+        # 3 · the readings: CPU left, memory right; name and release between
+        b = self._boot(0.44)
+        if b > 0:
+            c = at(0.35)
+            rr, wd = r * 0.80, max(5.0, r * 0.045)
+            for side, value, label in ((-1, cpu, "CPU"), (1, mem, "MEM")):
+                centre = 180.0 if side < 0 else 0.0
+                start = centre - 55.0 if side < 0 else centre + 55.0
+                span = 110.0 if side < 0 else -110.0
+                arc(c, rr, wd, start, span, main, 0.10 * b)
+                hot = qcol(C.AMB) if value >= 85 else main
+                arc(c, rr, wd, start, span * value / 100.0 * b, hot, 0.9 * b)
+                arc(c, rr, wd * 2.4, start, span * value / 100.0 * b, hot, 0.10 * b)
+                if r > 120 and b >= 1.0:
+                    inner_x = c[0] + side * (rr - wd - r * 0.035)
+                    al = Qt.AlignmentFlag.AlignRight if side > 0 else Qt.AlignmentFlag.AlignLeft
+                    bx = inner_x - 90 if side > 0 else inner_x
+                    p.setFont(px_font(9, QFont.Weight.DemiBold, spacing=1.6))
+                    p.setPen(QPen(with_alpha(main, 0.75)))
+                    p.drawText(QRectF(bx, c[1] - 24, 90, 14), al | Qt.AlignmentFlag.AlignVCenter, label)
+                    p.setFont(px_font(14, QFont.Weight.DemiBold, mono=True))
+                    p.setPen(QPen(hot if value >= 85 else qcol(C.WHITE)))
+                    p.drawText(QRectF(bx, c[1] - 9, 90, 20), al | Qt.AlignmentFlag.AlignVCenter, f"{value:.0f}%")
+            if r > 140 and b >= 1.0:
+                fs = max(8.0, min(11.0, r * 0.034))
+                name = str(self._assistant_name or "").upper()[:18]
+                arc_text(c, " ".join(name), rr, -90.0, fs, with_alpha(C.WHITE, 0.85))
+                arc_text(c, "MARK  LVIII", rr, 90.0, fs * 0.85, with_alpha(main, 0.6), bottom=True)
+            if net and r > 120 and b >= 1.0:
+                p.setFont(px_font(9, mono=True))
+                p.setPen(QPen(with_alpha(main, 0.65)))
+                p.drawText(QRectF(c[0] - 80, c[1] + r * 0.62, 160, 14), Qt.AlignmentFlag.AlignCenter, f"NET  {net}")
+
+        # 4 · radar sweep
+        b = self._boot(0.36)
+        if b > 0:
+            c = at(0.5)
+            sweep_r = r * 0.70 * (0.7 + 0.3 * b)
+            ang = (t * 40.0) % 360.0
+            cg = QConicalGradient(c[0], c[1], -ang)
+            cg.setColorAt(0.0, with_alpha(main, 0.22 * b))
+            cg.setColorAt(0.12, with_alpha(main, 0.0))
+            cg.setColorAt(1.0, with_alpha(main, 0.0))
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QBrush(cg))
+            p.drawEllipse(QPointF(c[0], c[1]), sweep_r, sweep_r)
+            arc(c, sweep_r, 1.0, 0.0, 360.0, main, 0.25 * b)
+
+        # 5 · two tilted orbits, a light running on each
+        b = self._boot(0.30)
+        if b > 0:
+            c = at(0.75)
+            for k, (tilt, rx, ry, sp) in enumerate(((24.0, 0.68, 0.20, 0.9), (-38.0, 0.62, 0.17, -1.3))):
+                p.save()
+                p.translate(c[0], c[1])
+                p.rotate(tilt + t * (2.0 if k == 0 else -1.6))
+                pen = QPen(with_alpha(main, 0.30 * b), 1)
+                pen.setDashPattern([3, 4])
+                p.setPen(pen)
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.drawEllipse(QPointF(0, 0), r * rx * b, r * ry * b)
+                a = t * sp
+                dx, dy = math.cos(a) * r * rx * b, math.sin(a) * r * ry * b
+                dg = QRadialGradient(dx, dy, 7)
+                dg.setColorAt(0.0, with_alpha(C.WHITE, 0.95 * b))
+                dg.setColorAt(0.4, with_alpha(acc, 0.6 * b))
+                dg.setColorAt(1.0, with_alpha(acc, 0.0))
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(QBrush(dg))
+                p.drawEllipse(QPointF(dx, dy), 7, 7)
+                p.restore()
+
+        # 6 · three broken rings
+        b = self._boot(0.22)
+        if b > 0:
+            c = at(0.6)
+            for k, (rad, sp, n, alpha) in enumerate(((0.60, 18, 3, 0.7), (0.52, -26, 5, 0.5), (0.45, 34, 2, 0.8))):
+                gap = 360.0 / n
+                for j in range(n):
+                    arc(c, r * rad * (0.7 + 0.3 * b), 1.6 if k != 2 else 3.0, j * gap + t * sp,
+                        gap * 0.62 * b, acc if k == 2 else main, alpha * b)
+
+        # 7 · hexagon frame
+        b = self._boot(0.14)
+        if b > 0:
+            c = at(0.9)
+            hr = r * 0.36 * b
+            rot = t * 0.25 + amp * 0.4
+            hexa = QPolygonF([QPointF(c[0] + math.cos(rot + i * math.pi / 3) * hr,
+                                      c[1] + math.sin(rot + i * math.pi / 3) * hr) for i in range(6)])
+            p.setPen(QPen(with_alpha(main, 0.55 * b), 1.3))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawPolygon(hexa)
+            p.setPen(QPen(with_alpha(main, 0.25 * b), 1))
+            for i in range(6):
+                a = rot + i * math.pi / 3
+                p.drawLine(QLineF(c[0] + math.cos(a) * hr, c[1] + math.sin(a) * hr,
+                                  c[0] + math.cos(a) * hr * 1.18, c[1] + math.sin(a) * hr * 1.18))
+
+        # 8 · voice bars
+        b = self._boot(0.06)
+        if b > 0:
+            c = at(1.0)
+            inner = r * 0.17
+            lw = max(2.0, r * 0.011)
+            for i in range(60):
+                if i / 60 > b:
+                    break
+                a = i / 60 * math.tau - math.pi / 2
+                idle = 0.10 + 0.06 * math.sin(t * 2.0 + i * 0.9)
+                live = amp * (0.55 + 0.45 * abs(math.sin(t * 6.0 + i * 0.7)))
+                h = r * 0.15 * max(idle, min(1.0, live * 1.7))
+                pen = QPen(with_alpha(acc, 0.95 if amp > 0.04 else 0.55), lw)
+                pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+                p.setPen(pen)
+                p.drawLine(QLineF(c[0] + math.cos(a) * inner, c[1] + math.sin(a) * inner,
+                                  c[0] + math.cos(a) * (inner + h), c[1] + math.sin(a) * (inner + h)))
+
+        # 9 · the core: lights first
+        b = self._boot(0.0, 0.25)
+        c = at(1.1)
+        breathe = 1.0 + 0.05 * math.sin(t * 2.2) + 0.25 * amp
+        cr = r * 0.13 * breathe * (0.3 + 0.7 * b)
+        core = QRadialGradient(c[0], c[1], cr)
+        core.setColorAt(0.0, with_alpha(C.WHITE, 0.97))
+        core.setColorAt(0.35, with_alpha(acc, min(1.0, 0.75 * max(0.6, gk))))
+        core.setColorAt(1.0, with_alpha(acc, 0.0))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QBrush(core))
+        p.drawEllipse(QPointF(c[0], c[1]), cr, cr)
+        arc(c, r * 0.135 * (0.3 + 0.7 * b), 1.4, 0.0, 360.0, acc, 0.8 * b)
 
     def _paint_core_classic(self, p: QPainter, cx: float, cy: float, r: float,
                             W: float = 0.0, H: float = 0.0):
@@ -587,30 +906,81 @@ class HudCanvas(QWidget):
             p.drawText(QRectF(cx - r, cy - fsz, r * 2, fsz * 2),
                        Qt.AlignmentFlag.AlignCenter, name)
 
+    def _ground(self, p: QPainter, W: int, H: int) -> bool:
+        """Copy this widget's piece of the window's ground under it, so the
+        centre sits on the same picture as the panels. False if there is no
+        such ground (an older window), and the old backdrop is drawn."""
+        try:
+            from gui.look import HudRoot
+            root = self.window().centralWidget()
+            if not isinstance(root, HudRoot):
+                return False
+            pm = root.picture()
+            off = self.mapTo(root, QPoint(0, 0))
+            d = pm.devicePixelRatio()
+            p.drawPixmap(QRectF(0, 0, W, H), pm, QRectF(off.x() * d, off.y() * d, W * d, H * d))
+            return True
+        except Exception:
+            return False
+
+    def _paint_atmosphere(self, p: QPainter, W: int, H: int) -> None:
+        """What moves behind the core: drifting motes, a slow scan band and
+        pulses running in along the lines from the panels."""
+        from gui.look import LOOK
+        t = self._mphase
+        p.setPen(Qt.PenStyle.NoPen)
+        for (x0, y0, sp, sz, ph, white) in self._motes:
+            y = ((y0 - t * sp * 0.018) % 1.0) * H
+            x = x0 * W + math.sin(t * 0.3 + ph) * 8
+            a = 0.10 + 0.22 * (0.5 + 0.5 * math.sin(t * 1.3 + ph))
+            p.setBrush(QBrush(with_alpha(C.WHITE if white else C.PRI, a)))
+            p.drawEllipse(QPointF(x, y), sz, sz)
+        for i, line in enumerate(self._lines):
+            if len(line) < 2 or LOOK.motion <= 0:
+                continue
+            segs = [(line[k], line[k + 1]) for k in range(len(line) - 1)]
+            lens = [math.hypot(b.x() - a.x(), b.y() - a.y()) for a, b in segs]
+            total = sum(lens) or 1.0
+            f = ((t * 0.32 + i * 0.37) % 1.0)
+            d = f * total
+            for (a, b), ln in zip(segs, lens):
+                if d <= ln:
+                    k = d / max(1e-6, ln)
+                    x, y = a.x() + (b.x() - a.x()) * k, a.y() + (b.y() - a.y()) * k
+                    fade = math.sin(f * math.pi)
+                    g = QRadialGradient(x, y, 8)
+                    g.setColorAt(0.0, with_alpha(C.WHITE, 0.9 * fade))
+                    g.setColorAt(0.35, with_alpha(C.PRI, 0.5 * fade))
+                    g.setColorAt(1.0, with_alpha(C.PRI, 0.0))
+                    p.setBrush(QBrush(g))
+                    p.drawEllipse(QPointF(x, y), 8, 8)
+                    break
+                d -= ln
+
     def paintEvent(self, _):
         p = QPainter(self)
         if not p.isActive():      # device not ready (e.g. 0-size during layout) — skip cleanly
             return
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        W, H = self.width(), self.height()
-
-        # The backdrop is one cached pixmap, rebuilt only when the size or the
-        # theme changes — so live re-theming still repaints it.
-        key = (W, H, C.PRI, C.BG, C.WHITE)
-        if self._grid_cache is None or self._grid_key != key:
-            self._grid_cache = self._make_grid(W, H)
-            self._grid_key = key
-        p.drawPixmap(0, 0, self._grid_cache)
-
-        cx, cy = W / 2, H / 2
+        from gui.look import LOOK
+        W, H, cx, sy, band_t, band_h = self._band()
+        hud = LOOK.hud and self._ground(p, W, H)
+        if not hud:
+            # The backdrop is one cached pixmap, rebuilt only when the size or
+            # the theme changes — so live re-theming still repaints it.
+            key = (W, H, C.PRI, C.BG, C.WHITE)
+            if self._grid_cache is None or self._grid_key != key:
+                self._grid_cache = self._make_grid(W, H)
+                self._grid_key = key
+            p.drawPixmap(0, 0, self._grid_cache)
+        else:
+            self._paint_atmosphere(p, W, H)
         fw = min(W, H)
-        # The state line and the waveform take the bottom of the canvas; the
-        # centrepiece gets the band above them, at any window size.
-        sy = min(cy + fw * 0.38, H - 74.0)
-        band_t = 30.0
-        band_h = max(60.0, sy - 14.0 - band_t)
 
-        if self._avatar is not None and self.hud_style == "face":
+        if self.hud_style == "deck":
+            gx, gy, r = self.core_geometry()
+            self._paint_deck(p, gx, gy, r)
+        elif self._avatar is not None and self.hud_style == "face":
             r_head = min(fw * 0.355, band_h / (self._avatar.SPAN + 0.08))
             head_cy = band_t + (band_h - self._avatar.SPAN * r_head) / 2.0 + r_head
             if self.muted:
@@ -635,11 +1005,11 @@ class HudCanvas(QWidget):
             r = min(W * 0.46, band_h / 2.0)
             self._paint_core_classic(p, cx, band_t + band_h / 2.0, r, W, band_h)
 
-        # state line: spaced capitals between two fading rules that pulse
+        # state line
         if self.muted:
             txt, col = "MUTED", qcol(C.MUTED_C)
         elif self.speaking:
-            txt, col = "SPEAKING", qcol(C.ACC)
+            txt, col = "SPEAKING", qcol(C.AMB if self.hud_style == "deck" else C.ACC)
         elif self.state in ("THINKING", "PROCESSING"):
             txt, col = self.state, qcol(C.ACC2)
         elif self.state == "LISTENING":
@@ -650,38 +1020,78 @@ class HudCanvas(QWidget):
         tw = p.fontMetrics().horizontalAdvance(txt)
         p.setPen(QPen(col))
         p.drawText(QRectF(0, sy, W, 22), Qt.AlignmentFlag.AlignCenter, txt)
-        pulse = 0.85 if (self._blink or self.speaking or self.muted) else 0.40
-        rule = min(110.0, W * 0.12)
-        for sgn in (-1, 1):
-            x0 = cx + sgn * (tw / 2 + 14)
-            lg = QLinearGradient(x0, 0, x0 + sgn * rule, 0)
-            lg.setColorAt(0.0, with_alpha(col, pulse))
-            lg.setColorAt(1.0, with_alpha(col, 0.0))
-            p.setPen(QPen(QBrush(lg), 1))
-            p.drawLine(QLineF(x0, sy + 11, x0 + sgn * rule, sy + 11))
-
-        # waveform — the real audio level (the mic while listening, the voice
-        # while speaking), mirrored below its baseline like a reflection
-        wy = sy + 50
-        N = 48
-        span = min(W * 0.60, 420.0)
-        bw = span / N
         amp = self._amp_disp
-        mid = (N - 1) / 2.0
-        wx0 = cx - span / 2
-        for i in range(N):
-            if self.muted:
-                hgt, c = 1.5, qcol(C.MUTED_C)
-            else:
-                env = (1.0 - abs(i - mid) / mid) ** 0.7      # centre-weighted hump
-                shimmer = 0.55 + 0.45 * math.sin(self._tick * 0.18 + i * 0.7)
-                idle = 2.0 + 1.5 * math.sin(self._tick * 0.09 + i * 0.6)
-                hgt = max(1.5, min(24.0, idle + amp * 22.0 * env * shimmer))
-                c = (blend(col, 0.35 + 0.65 * env) if amp > 0.05
-                     else blend(C.PRI, 0.28 + 0.2 * env))
-            x = wx0 + i * bw
-            w = max(1.5, bw - 2.0)
-            p.fillRect(QRectF(x, wy - hgt, w, hgt), c)
-            p.fillRect(QRectF(x, wy + 1.5, w, hgt * 0.45), blend(c, 0.30))
+        if hud:
+            # brackets round the word, and an oscilloscope line under it
+            bx = tw / 2 + 18
+            p.setPen(QPen(with_alpha(col, 0.8), 1.4))
+            for sg in (-1, 1):
+                x = cx + sg * bx
+                p.drawLine(QLineF(x, sy + 2, x, sy + 20))
+                p.drawLine(QLineF(x, sy + 2, x - sg * 6, sy + 2))
+                p.drawLine(QLineF(x, sy + 20, x - sg * 6, sy + 20))
+                lg = QLinearGradient(x + sg * 8, 0, x + sg * 130, 0)
+                lg.setColorAt(0.0, with_alpha(col, 0.6))
+                lg.setColorAt(1.0, with_alpha(col, 0.0))
+                p.setPen(QPen(QBrush(lg), 1))
+                p.drawLine(QLineF(x + sg * 8, sy + 11, x + sg * 130, sy + 11))
+                p.setPen(QPen(with_alpha(col, 0.8), 1.4))
+            wy = sy + 50
+            span = min(W * 0.62, 460.0)
+            N = 120
+            t = self._mphase * 2.08
+            path = QPainterPath()
+            for i in range(N + 1):
+                u = i / N
+                env = math.sin(u * math.pi) ** 1.5
+                x = cx - span / 2 + u * span
+                if self.muted:
+                    yv = 0.0
+                else:
+                    wave = (math.sin(u * 23 + t * 7.0) * 0.55 + math.sin(u * 41 - t * 11.0) * 0.30
+                            + math.sin(u * 9 + t * 3.0) * 0.15)
+                    yv = env * (1.5 + amp * 26.0) * wave
+                (path.moveTo if i == 0 else path.lineTo)(QPointF(x, wy - yv))
+            base = col if (amp > 0.05 or self.muted) else qcol(C.PRI)
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.setPen(QPen(with_alpha(base, 0.12), 5))
+            p.drawPath(path)
+            p.setPen(QPen(with_alpha(base, 0.9), 1.5))
+            p.drawPath(path)
+            p.setPen(QPen(with_alpha(base, 0.25), 1))
+            p.drawLine(QLineF(cx - span / 2 - 20, wy, cx - span / 2 - 4, wy))
+            p.drawLine(QLineF(cx + span / 2 + 4, wy, cx + span / 2 + 20, wy))
+        else:
+            pulse = 0.85 if (self._blink or self.speaking or self.muted) else 0.40
+            rule = min(110.0, W * 0.12)
+            for sgn in (-1, 1):
+                x0 = cx + sgn * (tw / 2 + 14)
+                lg = QLinearGradient(x0, 0, x0 + sgn * rule, 0)
+                lg.setColorAt(0.0, with_alpha(col, pulse))
+                lg.setColorAt(1.0, with_alpha(col, 0.0))
+                p.setPen(QPen(QBrush(lg), 1))
+                p.drawLine(QLineF(x0, sy + 11, x0 + sgn * rule, sy + 11))
+
+            # waveform — the real audio level, mirrored below its baseline
+            wy = sy + 50
+            N = 48
+            span = min(W * 0.60, 420.0)
+            bw = span / N
+            mid = (N - 1) / 2.0
+            wx0 = cx - span / 2
+            for i in range(N):
+                if self.muted:
+                    hgt, c = 1.5, qcol(C.MUTED_C)
+                else:
+                    env = (1.0 - abs(i - mid) / mid) ** 0.7
+                    shimmer = 0.55 + 0.45 * math.sin(self._tick * 0.18 + i * 0.7)
+                    idle = 2.0 + 1.5 * math.sin(self._tick * 0.09 + i * 0.6)
+                    hgt = max(1.5, min(24.0, idle + amp * 22.0 * env * shimmer))
+                    c = (blend(col, 0.35 + 0.65 * env) if amp > 0.05
+                         else blend(C.PRI, 0.28 + 0.2 * env))
+                x = wx0 + i * bw
+                w = max(1.5, bw - 2.0)
+                p.fillRect(QRectF(x, wy - hgt, w, hgt), c)
+                p.fillRect(QRectF(x, wy + 1.5, w, hgt * 0.45), blend(c, 0.30))
 
         p.end()   # end deterministically so the backing store never flushes an active painter
