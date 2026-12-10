@@ -922,13 +922,20 @@ It is held in memory only, deliberately: writing it to disk would make a fresh l
 ```bash
 git clone https://github.com/FatihMakes/Mark-LVIII.git
 cd Mark-LVIII
-python setup.py        # installs deps for YOUR OS + the browser automation engine
+
+./setup.sh                    # creates the virtual environment (.venv), installs deps for YOUR OS
+                              #   + the browser automation engine.   Windows: setup.bat
+
+source .venv/bin/activate     # activate it.   Windows: .venv\Scripts\activate
+                              #   (PowerShell: .venv\Scripts\Activate.ps1)
 python main.py
 ```
 
-`setup.py` only ever installs what your operating system needs — the Windows-only libraries are skipped automatically on macOS and Linux, and vice-versa. It also checks your Python version up front, so a wrong interpreter fails with a sentence instead of a wall of pip output. Prefer to do it by hand? `pip install -r requirements.txt` works too.
+Everything is installed into `.venv`, never into your system Python — and so are the packages the app installs by itself later (wake word, local voices), as long as you start it from the activated environment (or run `.venv/bin/python main.py` directly). Run the setup script from a terminal, not by double-clicking it, so its messages stay on screen.
 
-> ⚠️ **Installation Note:** If you hit a `ModuleNotFoundError` for an OS-specific package, install it with `pip install <module_name>`. The optional **wake word** engine is *not* installed here — grab it in one click from **⚙ → WAKE WORD** inside the app.
+The setup script uses the newest Python 3.11–3.13 it finds; to choose another, pass it: `./setup.sh /opt/homebrew/bin/python3.13`. It only ever installs what your operating system needs — the Windows-only libraries are skipped automatically on macOS and Linux, and vice-versa. It checks your Python version up front, so a wrong interpreter fails with a sentence instead of a wall of pip output, and it is safe to run again: it keeps `.venv` and only installs what is missing, which makes it the way to update the dependencies too. Prefer to do it by hand? Create a virtual environment yourself and run `pip install -r requirements.txt` inside it.
+
+> ⚠️ **Installation Note:** If you hit a `ModuleNotFoundError` for an OS-specific package, install it with `pip install <module_name>` (with the environment active). The optional **wake word** engine is *not* installed here — grab it in one click from **⚙ → WAKE WORD** inside the app.
 
 ---
 
@@ -944,7 +951,7 @@ python main.py
 | **Speakers** | Required for voice replies |
 | **API Key** | Free Gemini API key (entered on first launch → `config/api_keys.json`). Only for the Gemini engine — a fully local setup needs no key and no account |
 | **GPU** | **Not required, anywhere.** The avatar and HUD video are rendered in software; local speech recognition and the neural voice both run on the CPU by default |
-| **YouTube on the HUD** | `yt-dlp`, installed by `setup.py`. Without it, local files and direct URLs still play and YouTube links open in the browser with an explanation |
+| **YouTube on the HUD** | `yt-dlp`, installed by the setup script. Without it, local files and direct URLs still play and YouTube links open in the browser with an explanation |
 | **Webcam** *(optional)* | Only for the camera plugins (Face Lock, Gesture Control, Holo Desk). Their models ship in `models/`; nothing is downloaded |
 | **Academy plugins** | `sgp4`, `babel` and `av` are installed with everything else. The Push-up counter's body tracking needs `pip install mediapipe` (about 50 MB), which is not installed by default |
 | **Wake word** *(optional)* | One-click download from ⚙ → WAKE WORD (`openwakeword`, a few MB, fully local) |
@@ -977,7 +984,7 @@ Mark LVIII/
 │   ├── general.md            # Everyday long work
 │   └── researcher.md         # Deep research (mode: research)
 ├── reports/                  # Finished task reports, Markdown (git-ignored)
-├── setup.py                  # OS-aware installer (skips wrong-OS dependencies, checks your Python)
+├── setup.sh | setup.bat      # Creates .venv and installs into it (skips wrong-OS dependencies, checks your Python)
 ├── .gitignore                # Keeps your API key, TLS key and memories out of the repository
 ├── providers/                # OPTIONAL — delete it and the assistant runs on Gemini,
 │                             #   exactly as it did before this folder existed.

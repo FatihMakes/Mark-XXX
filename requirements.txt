@@ -1,6 +1,7 @@
 # ── MARK LVI — Python dependencies ────────────────────────────────────────────
 # pip skips any line whose sys_platform marker does not match your OS, so this
-# one file serves Windows, macOS and Linux. `python setup.py` runs it for you.
+# one file serves Windows, macOS and Linux. `setup.sh` / `setup.bat` runs it for you,
+# inside the project's .venv.
 
 # Version bounds: the lower bound is what the app is developed against, the
 # upper bound stops the next MAJOR release of a dependency from breaking every
